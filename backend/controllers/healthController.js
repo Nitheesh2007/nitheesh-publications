@@ -18,8 +18,8 @@ export async function getHealth(req, res) {
       ...(!dbStatus.connected && dbStatus.detail
         ? {
             detail: String(dbStatus.detail).replace(
-              /mongodb(\+srv)?:\/\/\S+/gi,
-              '[redacted-uri]'
+              /mongodb(\+srv)?:\/\/[^/\s]+@/gi,
+              'mongodb$1://[redacted]@'
             ),
           }
         : {}),

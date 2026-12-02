@@ -7,7 +7,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
 import env from './config/env.js';
-import { connectDatabase } from './config/db.js';
+import { connectDatabase, getDatabaseStatus } from './config/db.js';
 import healthRoutes from './routes/healthRoutes.js';
 import authRoutes from './routes/authRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
@@ -108,8 +108,20 @@ app.get('/api', (req, res) => {
   });
 });
 
-app.use('/api', verifyCsrf);
 app.use('/api/health', healthRoutes);
+app.use('/api', async (req, res, next) => {
+  if (env.nodeEnv !== 'test' && !getDatabaseStatus().connected) {
+    const result = await connectDatabase();
+    if (!result.connected) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database is not connected yet. Please check MongoDB Atlas configuration.',
+      });
+    }
+  }
+  return next();
+});
+app.use('/api', verifyCsrf);
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/categories', categoryRoutes);

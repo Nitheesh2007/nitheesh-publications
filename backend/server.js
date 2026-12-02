@@ -120,11 +120,10 @@ app.get('/api', (req, res) => {
   });
 });
 
-app.use('/api/health', healthRoutes);
 app.use('/api', async (req, res, next) => {
   if (env.nodeEnv !== 'test' && !getDatabaseStatus().connected) {
     const result = await connectDatabase();
-    if (!result.connected) {
+    if (!result.connected && req.path !== '/health') {
       return res.status(503).json({
         success: false,
         message: 'Database is not connected yet. Please check MongoDB Atlas configuration.',
@@ -133,6 +132,7 @@ app.use('/api', async (req, res, next) => {
   }
   return next();
 });
+app.use('/api/health', healthRoutes);
 app.use('/api', verifyCsrf);
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);

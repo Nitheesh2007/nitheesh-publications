@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ffmpegPath from 'ffmpeg-static';
 import env from '../config/env.js';
 import { LOCAL_UPLOADS_ROOT } from './storageService.js';
 
@@ -279,11 +278,18 @@ function writeSoftBgmWav(filePath, durationSec) {
  * reflecting the latest ceremony details (date, time, title, note, launcher photo & name).
  */
 export async function generatePromoAssetsForCeremony(ceremonyRow) {
-  if (env.nodeEnv === 'test' || process.env.SKIP_PROMO_REGEN === '1') {
-    return { regenerated: false, reason: 'skipped_in_test' };
+  if (
+    env.nodeEnv === 'test' ||
+    process.env.SKIP_PROMO_REGEN === '1' ||
+    process.env.VERCEL === '1'
+  ) {
+    return { regenerated: false, reason: 'skipped_in_serverless_or_test' };
   }
 
   const chromeExe = findChromeExecutable();
+  const { default: ffmpegPath } = await import('ffmpeg-static').catch(() => ({
+    default: null,
+  }));
   if (!chromeExe || !ffmpegPath || !fs.existsSync(BACKDROP_PATH)) {
     return { regenerated: false, reason: 'missing_renderer_assets' };
   }

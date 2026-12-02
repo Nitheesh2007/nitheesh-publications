@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import fsPromises from 'fs/promises';
+import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
@@ -11,7 +12,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const LOCAL_UPLOADS_ROOT = process.env.UPLOADS_DIR
   ? path.resolve(process.env.UPLOADS_DIR)
-  : path.resolve(__dirname, '../uploads');
+  : process.env.VERCEL === '1'
+    ? path.join(os.tmpdir(), 'np-uploads')
+    : path.resolve(__dirname, '../uploads');
 
 let configured = false;
 let customClient = null;

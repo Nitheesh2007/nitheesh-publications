@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <rect width="100" height="100" rx="20" fill="#061021" />
+  <rect x="21" y="21" width="58" height="58" stroke="#e5c158" stroke-width="4" transform="rotate(45 50 50)" />
+  <rect x="21" y="21" width="58" height="58" stroke="#e5c158" stroke-width="4" />
+  <polygon points="50,23 77,50 50,77 23,50" fill="#061021" stroke="#f3d478" stroke-width="2" />
+  <text x="50" y="62" text-anchor="middle" fill="#f3d478" font-family="Georgia, serif" font-size="38" font-weight="700">N</text>
+</svg>

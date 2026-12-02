@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import bcrypt from 'bcryptjs';
 import pg from 'pg';
 import env from './env.js';
 import { ensureDefaultCategories } from '../services/categorySeedService.js';
@@ -75,6 +76,37 @@ function shouldUseSsl(connectionString) {
   return { rejectUnauthorized: false };
 }
 
+async function ensureInitialAdminFromEnv() {
+  const name = (process.env.ADMIN_SEED_NAME || '').trim();
+  const username = (process.env.ADMIN_SEED_USERNAME || '').trim().toLowerCase();
+  const email = (process.env.ADMIN_SEED_EMAIL || '').trim().toLowerCase();
+  const password = (process.env.ADMIN_SEED_PASSWORD || '').trim();
+
+  if (
+    !name ||
+    !username ||
+    !email ||
+    !password ||
+    password.length < 8 ||
+    password.includes('replace_with_')
+  ) {
+    return;
+  }
+
+  const existing = await query(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`);
+  if (existing.rows.length > 0) {
+    return;
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  await query(
+    `INSERT INTO users (name, username, email, password_hash, role, status)
+     VALUES ($1, $2, $3, $4, 'admin', 'active')`,
+    [name, username, email, passwordHash]
+  );
+  console.log(`[DB] Bootstrapped initial admin user (${username}) from environment variables.`);
+}
+
 export async function connectDatabase() {
   const hasRemoteUri =
     env.databaseUrl &&
@@ -84,7 +116,7 @@ export async function connectDatabase() {
   if (!hasRemoteUri) {
     if (env.nodeEnv === 'production') {
       console.error(
-        '[DB] DATABASE_URL is required in production. Set your PostgreSQL URI in environment variables.'
+        '[DB] DATABASE_URL (or POSTGRES_URL) is required in production. Set your Neon PostgreSQL URI in environment variables.'
       );
       dbConnected = false;
       return { connected: false, reason: 'DATABASE_URL not configured' };
@@ -102,6 +134,7 @@ export async function connectDatabase() {
       await initializeSchema(pool);
       await ensureDefaultCategories();
       await getOrCreateCeremonyRow();
+      await ensureInitialAdminFromEnv();
 
       dbConnected = true;
       lastError = null;
@@ -115,28 +148,41 @@ export async function connectDatabase() {
     }
   }
 
-  try {
-    pool = new Pool({
-      connectionString: env.databaseUrl,
-      ssl: shouldUseSsl(env.databaseUrl),
-      connectionTimeoutMillis: 8000,
-    });
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      pool = new Pool({
+        connectionString: env.databaseUrl,
+        ssl: shouldUseSsl(env.databaseUrl),
+        max: 10,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 15000,
+      });
 
-    const ping = await pool.query('SELECT current_database() AS db');
-    dbName = ping.rows[0]?.db || 'postgresql';
-    await initializeSchema(pool);
-    await ensureDefaultCategories();
-    await getOrCreateCeremonyRow();
+      const ping = await pool.query('SELECT current_database() AS db');
+      dbName = ping.rows[0]?.db || 'postgresql';
+      await initializeSchema(pool);
+      await ensureDefaultCategories();
+      await getOrCreateCeremonyRow();
+      await ensureInitialAdminFromEnv();
 
-    dbConnected = true;
-    lastError = null;
-    console.log(`[DB] Connected to PostgreSQL (${dbName})`);
-    return { connected: true, dbName };
-  } catch (error) {
-    dbConnected = false;
-    lastError = error.message;
-    console.error('[DB] PostgreSQL connection error:', error.message);
-    return { connected: false, reason: error.message };
+      dbConnected = true;
+      lastError = null;
+      console.log(`[DB] Connected to PostgreSQL (${dbName})`);
+      return { connected: true, dbName };
+    } catch (error) {
+      if (pool && typeof pool.end === 'function') {
+        await pool.end().catch(() => {});
+        pool = null;
+      }
+      if (attempt === 1) {
+        console.warn('[DB] Initial PostgreSQL connection attempt failed (waking serverless DB), retrying...');
+        continue;
+      }
+      dbConnected = false;
+      lastError = error.message;
+      console.error('[DB] PostgreSQL connection error:', error.message);
+      return { connected: false, reason: error.message };
+    }
   }
 }
 

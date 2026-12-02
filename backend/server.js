@@ -88,6 +88,10 @@ app.use(
   express.static(path.join(LOCAL_UPLOADS_ROOT, 'promo'), {
     maxAge: '7d',
     etag: true,
+  }),
+  express.static(path.resolve(__dirname, 'assets/promo'), {
+    maxAge: '7d',
+    etag: true,
   })
 );
 

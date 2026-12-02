@@ -15,6 +15,14 @@ export async function getHealth(req, res) {
       connected: dbStatus.connected,
       state: dbStatus.state,
       name: dbStatus.name,
+      ...(!dbStatus.connected && dbStatus.detail
+        ? {
+            detail: String(dbStatus.detail).replace(
+              /mongodb(\+srv)?:\/\/\S+/gi,
+              '[redacted-uri]'
+            ),
+          }
+        : {}),
     },
   });
 }

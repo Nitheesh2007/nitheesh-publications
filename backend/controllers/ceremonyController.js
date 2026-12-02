@@ -13,7 +13,7 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DEFAULT_PROMO_DIR = path.resolve(__dirname, '../uploads/promo');
+const DEFAULT_PROMO_DIR = path.resolve(__dirname, '../assets/promo');
 const PROMO_POSTER_FILE = 'inauguration-poster.png';
 const PROMO_VIDEO_FILE = 'inauguration-promo.mp4';
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
-import { query } from '../config/db.js';
-import { setupTestPostgres } from './testDbHelper.js';
+import { Book, User } from '../models/index.js';
+import { setupTestMongo } from './testDbHelper.js';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase5_test_jwt_secret';
 
@@ -41,8 +41,8 @@ async function loginAsReader(baseUrl, mobile, password) {
 }
 
 async function runPhase5Tests() {
-  console.log('--- Phase 5 Reader Features Verification (PostgreSQL) ---');
-  const db = await setupTestPostgres();
+  console.log('--- Phase 5 Reader Features Verification (MongoDB Atlas) ---');
+  const db = await setupTestMongo();
 
   const server = app.listen(0);
   const { port } = server.address();
@@ -50,34 +50,62 @@ async function runPhase5Tests() {
 
   try {
     const pwdHash = await bcrypt.hash('Reader@123!', 10);
-    await query(
-      `INSERT INTO users (name, mobile, district, state, password_hash, role)
-       VALUES ($1, $2, $3, $4, $5, 'reader'), ($6, $7, $8, $9, $5, 'reader')`,
-      ['Reader One', '9876543210', 'Madurai', 'Tamil Nadu', pwdHash, 'Reader Two', '9876543211', 'Salem', 'Tamil Nadu']
-    );
+    await User.create([
+      {
+        name: 'Reader One',
+        mobile: '9876543210',
+        district: 'Madurai',
+        state: 'Tamil Nadu',
+        passwordHash: pwdHash,
+        role: 'reader',
+      },
+      {
+        name: 'Reader Two',
+        mobile: '9876543211',
+        district: 'Salem',
+        state: 'Tamil Nadu',
+        passwordHash: pwdHash,
+        role: 'reader',
+      },
+    ]);
 
-    const bookRes = await query(
-      `INSERT INTO books (title, slug, author, description, category, status)
-       VALUES ($1, $2, $3, $4, $5, 'published') RETURNING id`,
-      ['SHE IS HER OWN REVOLUTION', 'she-is-her-own-revolution', 'Nitheesh Yuvaraj', 'Empowering book.', 'Women Empowerment']
-    );
-    const bookId = bookRes.rows[0].id;
-    await query(
-      `INSERT INTO book_editions (book_id, language, file_url, public_id, file_size, file_format)
-       VALUES ($1, 'English', 'https://res.cloudinary.test/en.pdf', 'en_pub', 55000, 'pdf')`,
-      [bookId]
-    );
+    const pubBook = await Book.create({
+      title: 'SHE IS HER OWN REVOLUTION',
+      slug: 'she-is-her-own-revolution',
+      author: 'Nitheesh Yuvaraj',
+      description: 'Empowering book.',
+      category: 'Women Empowerment',
+      status: 'published',
+      editions: [
+        {
+          language: 'English',
+          fileUrl: 'https://res.cloudinary.test/en.pdf',
+          publicId: 'en_pub',
+          fileSize: 55000,
+          fileFormat: 'pdf',
+        },
+      ],
+    });
+    const bookId = pubBook._id;
 
-    const draftRes = await query(
-      `INSERT INTO books (title, slug, author, description, category, status)
-       VALUES ('Unpublished Draft', 'unpublished-draft', 'Author', 'Draft.', 'Education', 'draft') RETURNING id`
-    );
-    const draftBookId = draftRes.rows[0].id;
-    await query(
-      `INSERT INTO book_editions (book_id, language, file_url, public_id, file_size, file_format)
-       VALUES ($1, 'English', 'https://res.cloudinary.test/draft.pdf', 'draft_pub', 1000, 'pdf')`,
-      [draftBookId]
-    );
+    const draftBook = await Book.create({
+      title: 'Unpublished Draft',
+      slug: 'unpublished-draft',
+      author: 'Author',
+      description: 'Draft.',
+      category: 'Education',
+      status: 'draft',
+      editions: [
+        {
+          language: 'English',
+          fileUrl: 'https://res.cloudinary.test/draft.pdf',
+          publicId: 'draft_pub',
+          fileSize: 1000,
+          fileFormat: 'pdf',
+        },
+      ],
+    });
+    const draftBookId = draftBook._id;
 
     const unauthDl = await fetch(`${baseUrl}/books/${bookId}/download`, {
       method: 'POST',

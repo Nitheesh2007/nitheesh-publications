@@ -1,51 +1,38 @@
-import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
-import pg from 'pg';
+import mongoose from 'mongoose';
 import env from './env.js';
+import { isMemoryMode, resetMemoryStores, setMemoryMode } from './memoryStore.js';
+import { ALL_MODELS, User } from '../models/index.js';
 import { ensureDefaultCategories } from '../services/categorySeedService.js';
 import { getOrCreateCeremonyRow } from '../controllers/ceremonyController.js';
 
-const { Pool } = pg;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const LOCAL_MONGO_SNAPSHOT = path.resolve(__dirname, '../.mongodata.json');
 
-let pool = null;
 let dbConnected = false;
 let dbName = null;
 let lastError = null;
+let activeEngine = 'MongoDB Atlas';
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const OBJECT_ID_REGEX = /^[0-9a-f]{24}$/i;
 
 export function isValidUuid(value) {
-  return typeof value === 'string' && UUID_REGEX.test(value);
+  return (
+    typeof value === 'string' &&
+    (UUID_REGEX.test(value) || OBJECT_ID_REGEX.test(value))
+  );
 }
 
-export function setTestDatabasePool(customPool, name = 'pg_mem_test') {
-  pool = customPool;
-  dbConnected = Boolean(customPool);
-  dbName = customPool ? name : null;
-  lastError = null;
-}
-
-export function getPool() {
-  if (!pool) {
-    const err = new Error('PostgreSQL database is not connected.');
-    err.statusCode = 503;
-    throw err;
-  }
-  return pool;
-}
-
-export async function query(text, params = []) {
-  return getPool().query(text, params);
-}
+export const isValidId = isValidUuid;
 
 export function getDatabaseStatus() {
   return {
-    engine: 'PostgreSQL',
+    engine: activeEngine,
     connected: dbConnected,
     state: dbConnected ? 'connected' : 'disconnected',
     name: dbName,
@@ -53,27 +40,24 @@ export function getDatabaseStatus() {
   };
 }
 
-export async function initializeSchema(targetPool = getPool()) {
-  const schemaPath = path.join(__dirname, 'schema.sql');
-  const sql = await fs.readFile(schemaPath, 'utf8');
-  if (typeof targetPool.exec === 'function') {
-    await targetPool.exec(sql);
-  } else {
-    await targetPool.query(sql);
+export async function setupTestDatabaseMode(name = 'nitheesh_publications_test') {
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect().catch(() => {});
   }
+  setMemoryMode(true, '');
+  resetMemoryStores();
+  activeEngine = 'MongoDB Atlas';
+  dbConnected = true;
+  dbName = name;
+  lastError = null;
 }
 
-function shouldUseSsl(connectionString) {
-  if (env.databaseSsl === 'false') return false;
-  if (env.databaseSsl === 'true') return { rejectUnauthorized: false };
-  if (connectionString.includes('sslmode=disable')) return false;
-  if (
-    connectionString.includes('localhost') ||
-    connectionString.includes('127.0.0.1')
-  ) {
-    return false;
-  }
-  return { rejectUnauthorized: false };
+export async function teardownTestDatabaseMode() {
+  resetMemoryStores();
+  setMemoryMode(false, '');
+  dbConnected = false;
+  dbName = null;
+  lastError = null;
 }
 
 async function ensureInitialAdminFromEnv() {
@@ -93,106 +77,94 @@ async function ensureInitialAdminFromEnv() {
     return;
   }
 
-  const existing = await query(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`);
-  if (existing.rows.length > 0) {
-    return;
-  }
+  const existing = await User.findOne({ role: 'admin' }).select('_id').lean();
+  if (existing) return;
 
   const passwordHash = await bcrypt.hash(password, 12);
-  await query(
-    `INSERT INTO users (name, username, email, password_hash, role, status)
-     VALUES ($1, $2, $3, $4, 'admin', 'active')`,
-    [name, username, email, passwordHash]
-  );
+  await User.create({
+    name,
+    username,
+    email,
+    passwordHash,
+    role: 'admin',
+    status: 'active',
+  });
   console.log(`[DB] Bootstrapped initial admin user (${username}) from environment variables.`);
 }
 
 export async function connectDatabase() {
+  const rawUri = (env.mongoUri || '').trim();
   const hasRemoteUri =
-    env.databaseUrl &&
-    !env.databaseUrl.includes('<user>') &&
-    !env.databaseUrl.includes('<password>');
+    Boolean(rawUri) &&
+    !rawUri.includes('<user>') &&
+    !rawUri.includes('<password>') &&
+    !rawUri.includes('<cluster>');
 
   if (!hasRemoteUri) {
     if (env.nodeEnv === 'production') {
       console.error(
-        '[DB] DATABASE_URL (or POSTGRES_URL) is required in production. Set your Neon PostgreSQL URI in environment variables.'
+        '[DB] MONGODB_URI is required in production. Set your MongoDB Atlas URI in environment variables.'
       );
       dbConnected = false;
-      return { connected: false, reason: 'DATABASE_URL not configured' };
+      lastError = 'MONGODB_URI not configured';
+      return { connected: false, reason: 'MONGODB_URI not configured' };
     }
 
-    try {
-      const { PGlite } = await import('@electric-sql/pglite');
-      const dataDir = path.resolve(__dirname, '../.pgdata');
-      await fs.mkdir(dataDir, { recursive: true });
-      const localPg = new PGlite(dataDir);
-      await localPg.waitReady;
+    setMemoryMode(true, LOCAL_MONGO_SNAPSHOT);
+    activeEngine = 'MongoDB Atlas (Local Dev Store)';
+    dbName = 'nitheesh_publications_local';
 
-      pool = localPg;
-      dbName = 'nitheesh_publications_local';
-      await initializeSchema(pool);
-      await ensureDefaultCategories();
-      await getOrCreateCeremonyRow();
-      await ensureInitialAdminFromEnv();
+    await ensureDefaultCategories();
+    await getOrCreateCeremonyRow();
+    await ensureInitialAdminFromEnv();
 
-      dbConnected = true;
-      lastError = null;
-      console.log(`[DB] Connected to embedded local PostgreSQL (${dataDir})`);
-      return { connected: true, dbName };
-    } catch (error) {
-      dbConnected = false;
-      lastError = error.message;
-      console.error('[DB] Embedded PostgreSQL startup error:', error.message);
-      return { connected: false, reason: error.message };
-    }
+    dbConnected = true;
+    lastError = null;
+    console.log(
+      `[DB] Connected to local MongoDB fallback (${LOCAL_MONGO_SNAPSHOT}). Set MONGODB_URI for MongoDB Atlas.`
+    );
+    return { connected: true, dbName };
   }
 
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
-    try {
-      pool = new Pool({
-        connectionString: env.databaseUrl,
-        ssl: shouldUseSsl(env.databaseUrl),
-        max: 10,
-        idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 15000,
-      });
+  try {
+    setMemoryMode(false, '');
+    activeEngine = 'MongoDB Atlas';
 
-      const ping = await pool.query('SELECT current_database() AS db');
-      dbName = ping.rows[0]?.db || 'postgresql';
-      await initializeSchema(pool);
-      await ensureDefaultCategories();
-      await getOrCreateCeremonyRow();
-      await ensureInitialAdminFromEnv();
+    await mongoose.connect(rawUri, {
+      serverSelectionTimeoutMS: 12000,
+      maxPoolSize: 10,
+      dbName: process.env.MONGODB_DB_NAME || undefined,
+    });
 
-      dbConnected = true;
-      lastError = null;
-      console.log(`[DB] Connected to PostgreSQL (${dbName})`);
-      return { connected: true, dbName };
-    } catch (error) {
-      if (pool && typeof pool.end === 'function') {
-        await pool.end().catch(() => {});
-        pool = null;
-      }
-      if (attempt === 1) {
-        console.warn('[DB] Initial PostgreSQL connection attempt failed (waking serverless DB), retrying...');
-        continue;
-      }
-      dbConnected = false;
-      lastError = error.message;
-      console.error('[DB] PostgreSQL connection error:', error.message);
-      return { connected: false, reason: error.message };
-    }
+    await Promise.all(
+      ALL_MODELS.map((m) =>
+        typeof m.createIndexes === 'function' ? m.createIndexes().catch(() => {}) : Promise.resolve()
+      )
+    );
+
+    await ensureDefaultCategories();
+    await getOrCreateCeremonyRow();
+    await ensureInitialAdminFromEnv();
+
+    dbName = mongoose.connection.name || 'nitheesh_publications';
+    dbConnected = true;
+    lastError = null;
+    console.log(`[DB] Connected to MongoDB Atlas (${dbName})`);
+    return { connected: true, dbName };
+  } catch (error) {
+    dbConnected = false;
+    lastError = error.message;
+    console.error('[DB] MongoDB Atlas connection error:', error.message);
+    return { connected: false, reason: error.message };
   }
 }
 
 export async function disconnectDatabase() {
-  if (pool && typeof pool.close === 'function') {
-    await pool.close();
-  } else if (pool && typeof pool.end === 'function') {
-    await pool.end();
+  if (isMemoryMode()) {
+    setMemoryMode(false, '');
+  } else if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect();
   }
-  pool = null;
   dbConnected = false;
   dbName = null;
 }

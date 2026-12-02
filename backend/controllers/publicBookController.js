@@ -1,5 +1,7 @@
-import { isValidUuid, query } from '../config/db.js';
+import { isValidUuid } from '../config/db.js';
+import { Book, Like } from '../models/index.js';
 import { attachEditionsToBooks } from '../services/bookQueryService.js';
+import { caseInsensitiveContainsRegex } from '../utils/regex.js';
 import { isCeremonyPendingLaunch } from './ceremonyController.js';
 
 export async function listPublishedBooks(req, res, next) {
@@ -27,50 +29,32 @@ export async function listPublishedBooks(req, res, next) {
       sort = 'newest',
     } = req.query;
 
-    const conditions = [`b.status = 'published'`];
-    const params = [];
-
+    const filter = { status: 'published' };
     if (category.trim()) {
-      params.push(category.trim());
-      conditions.push(`b.category = $${params.length}`);
+      filter.category = category.trim();
     }
     if (['English', 'Tamil'].includes(language)) {
-      params.push(language);
-      conditions.push(
-        `b.id IN (SELECT book_id FROM book_editions WHERE language = $${params.length})`
-      );
+      filter['editions.language'] = language;
     }
     if (search.trim()) {
-      params.push(`%${search.trim()}%`);
-      const p = `$${params.length}`;
-      conditions.push(`(b.title ILIKE ${p} OR b.author ILIKE ${p})`);
+      const rx = caseInsensitiveContainsRegex(search);
+      filter.$or = [{ title: rx }, { author: rx }];
     }
 
-    let orderClause = 'b.publication_date DESC, b.created_at DESC';
+    let sortObj = { publicationDate: -1, createdAt: -1 };
     if (sort === 'most_downloaded') {
-      orderClause = 'b.download_count DESC, b.created_at DESC';
+      sortObj = { downloadCount: -1, createdAt: -1 };
     } else if (sort === 'highest_rated') {
-      orderClause = 'b.average_rating DESC, b.review_count DESC, b.created_at DESC';
+      sortObj = { averageRating: -1, reviewCount: -1, createdAt: -1 };
     }
 
-    const whereClause = `WHERE ${conditions.join(' AND ')}`;
     const offset = (pageNum - 1) * limitNum;
+    const [total, docs] = await Promise.all([
+      Book.countDocuments(filter),
+      Book.find(filter).sort(sortObj).skip(offset).limit(limitNum).lean(),
+    ]);
 
-    const countRes = await query(
-      `SELECT COUNT(*)::int AS total FROM books b ${whereClause}`,
-      params
-    );
-    const total = Number(countRes.rows[0]?.total || 0);
-
-    const listParams = [...params, limitNum, offset];
-    const { rows } = await query(
-      `SELECT b.* FROM books b ${whereClause}
-       ORDER BY ${orderClause}
-       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-      listParams
-    );
-
-    const books = await attachEditionsToBooks(rows, false);
+    const books = await attachEditionsToBooks(docs, false);
 
     return res.json({
       success: true,
@@ -97,24 +81,20 @@ export async function getFeaturedBooks(req, res, next) {
       });
     }
 
-    const [featuredRes, recentRes] = await Promise.all([
-      query(
-        `SELECT * FROM books
-         WHERE status = 'published' AND featured = TRUE
-         ORDER BY publication_date DESC, created_at DESC
-         LIMIT 6`
-      ),
-      query(
-        `SELECT * FROM books
-         WHERE status = 'published'
-         ORDER BY publication_date DESC, created_at DESC
-         LIMIT 6`
-      ),
+    const [featuredDocs, recentDocs] = await Promise.all([
+      Book.find({ status: 'published', featured: true })
+        .sort({ publicationDate: -1, createdAt: -1 })
+        .limit(6)
+        .lean(),
+      Book.find({ status: 'published' })
+        .sort({ publicationDate: -1, createdAt: -1 })
+        .limit(6)
+        .lean(),
     ]);
 
     const [featuredBooks, recentBooks] = await Promise.all([
-      attachEditionsToBooks(featuredRes.rows, false),
-      attachEditionsToBooks(recentRes.rows, false),
+      attachEditionsToBooks(featuredDocs, false),
+      attachEditionsToBooks(recentDocs, false),
     ]);
 
     return res.json({
@@ -132,38 +112,32 @@ export async function findPublishedBookRow(idOrSlug) {
     return null;
   }
   if (isValidUuid(idOrSlug)) {
-    const { rows } = await query(
-      `SELECT * FROM books WHERE id = $1 AND status = 'published' LIMIT 1`,
-      [idOrSlug]
-    );
-    return rows[0] || null;
+    return Book.findOne({ _id: idOrSlug, status: 'published' }).lean();
   }
-  const { rows } = await query(
-    `SELECT * FROM books WHERE slug = $1 AND status = 'published' LIMIT 1`,
-    [idOrSlug]
-  );
-  return rows[0] || null;
+  return Book.findOne({ slug: idOrSlug, status: 'published' }).lean();
 }
 
 export async function getPublishedBookDetails(req, res, next) {
   try {
-    const row = await findPublishedBookRow(req.params.id);
-    if (!row) {
+    const doc = await findPublishedBookRow(req.params.id);
+    if (!doc) {
       return res.status(404).json({
         success: false,
         message: 'Book not found or not currently published.',
       });
     }
 
-    const [book] = await attachEditionsToBooks([row], false);
+    const [book] = await attachEditionsToBooks([doc], false);
 
     let likedByMe = false;
     if (req.user?.role === 'reader') {
-      const likeCheck = await query(
-        'SELECT 1 FROM likes WHERE book_id = $1 AND reader_id = $2 LIMIT 1',
-        [book._id, req.user._id]
-      );
-      likedByMe = likeCheck.rows.length > 0;
+      const likeCheck = await Like.findOne({
+        bookId: book._id,
+        readerId: req.user._id,
+      })
+        .select('_id')
+        .lean();
+      likedByMe = Boolean(likeCheck);
     }
 
     return res.json({
@@ -180,15 +154,15 @@ export async function getPublishedBookDetails(req, res, next) {
 
 export async function getBookEditions(req, res, next) {
   try {
-    const row = await findPublishedBookRow(req.params.id);
-    if (!row) {
+    const doc = await findPublishedBookRow(req.params.id);
+    if (!doc) {
       return res.status(404).json({
         success: false,
         message: 'Book not found or not currently published.',
       });
     }
 
-    const [book] = await attachEditionsToBooks([row], false);
+    const [book] = await attachEditionsToBooks([doc], false);
     return res.json({
       success: true,
       title: book.title,

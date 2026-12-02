@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
-import { query } from '../config/db.js';
 import env from '../config/env.js';
+import { User } from '../models/index.js';
 import { clearAuthCookies, setAuthCookies } from '../utils/cookies.js';
 import { parseDurationToMs, signAuthToken } from '../utils/jwt.js';
 import { mapUserRow } from '../utils/mappers.js';
@@ -11,29 +11,26 @@ export async function loginAdmin(req, res, next) {
     const identifier = req.body.identifier.trim().toLowerCase();
     const { password } = req.body;
 
-    const { rows } = await query(
-      `SELECT * FROM users
-       WHERE role = 'admin' AND (LOWER(username) = $1 OR LOWER(email) = $1)
-       LIMIT 1`,
-      [identifier]
-    );
-    const adminRow = rows[0];
+    const adminDoc = await User.findOne({
+      role: 'admin',
+      $or: [{ username: identifier }, { email: identifier }],
+    }).lean();
 
-    if (!adminRow) {
+    if (!adminDoc) {
       return res.status(401).json({
         success: false,
         message: 'Invalid administrator credentials.',
       });
     }
 
-    if (adminRow.status === 'suspended') {
+    if (adminDoc.status === 'suspended') {
       return res.status(403).json({
         success: false,
         message: 'Administrator account is disabled.',
       });
     }
 
-    const isMatch = await bcrypt.compare(password, adminRow.password_hash);
+    const isMatch = await bcrypt.compare(password, adminDoc.passwordHash);
     if (!isMatch) {
       return res.status(401).json({
         success: false,
@@ -41,7 +38,7 @@ export async function loginAdmin(req, res, next) {
       });
     }
 
-    const admin = mapUserRow(adminRow);
+    const admin = mapUserRow(adminDoc);
     const token = signAuthToken(
       { sub: admin._id, role: admin.role },
       env.adminJwtExpiresIn

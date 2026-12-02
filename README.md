@@ -13,9 +13,9 @@ A full-stack online book publishing platform featuring a public reader website, 
 
 - **Frontend:** React 19, Vite, Tailwind CSS v4, React Router, Axios, Lucide React
 - **Backend:** Node.js, Express.js, JWT (HTTP-only cookies + double-submit CSRF), bcryptjs, express-rate-limit, express-validator, Multer
-- **Database:** PostgreSQL (`pg`) with normalized relational schema ([schema.sql](file:///e:/book/backend/config/schema.sql))
+- **Database:** MongoDB Atlas (`mongoose` with schemas in [models](file:///e:/book/backend/models/index.js))
 - **Cloud Storage:** Cloudinary (Book cover images + independent English & Tamil PDF editions)
-- **Hosting Targets:** Vercel (Frontend) + Render (Backend & PostgreSQL / Neon / Supabase)
+- **Hosting Targets:** Vercel (Frontend) + Render (Backend) + MongoDB Atlas
 
 ---
 
@@ -27,7 +27,7 @@ cd backend
 cp .env.example .env
 ```
 Fill in:
-- `DATABASE_URL` — Your PostgreSQL connection string (Neon, Supabase, Render PostgreSQL, or local PostgreSQL)
+- `MONGODB_URI` — Your MongoDB Atlas connection string (`mongodb+srv://...`, leave blank locally for the offline local fallback store)
 - `JWT_SECRET` — Strong random secret (64+ characters recommended)
 - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
 - `CLIENT_URL=http://localhost:5173`
@@ -67,11 +67,12 @@ npm run build
 
 ---
 
-## Production Deployment Guide (Vercel + Render + PostgreSQL + Cloudinary)
+## Production Deployment Guide (Vercel + Render + MongoDB Atlas + Cloudinary)
 
-### 1. PostgreSQL Database (Neon, Supabase, or Render PostgreSQL)
-1. Provision a PostgreSQL database and copy its `DATABASE_URL` connection string.
-2. On first backend startup, [db.js](file:///e:/book/backend/config/db.js) automatically executes [schema.sql](file:///e:/book/backend/config/schema.sql) and seeds the 9 default publication categories.
+### 1. MongoDB Atlas Database (`https://cloud.mongodb.com`)
+1. Create a free M0 cluster on **MongoDB Atlas** and allow Network Access (`0.0.0.0/0` for Render/cloud hosts).
+2. Create a database user and copy your `MONGODB_URI` connection string (`mongodb+srv://...`).
+3. On first backend startup, [db.js](file:///e:/book/backend/config/db.js) automatically creates indexes, seeds the 9 default categories, initializes the launch ceremony document, and bootstraps the initial admin if `ADMIN_SEED_*` environment variables are set.
 
 ### 2. Cloudinary
 1. Create a Cloudinary account and note `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`.
@@ -79,9 +80,9 @@ npm run build
 ### 3. Backend on Render
 1. Create a Web Service with Root Directory `backend` (or use `backend/render.yaml`).
 2. Build Command: `npm install`, Start Command: `npm start`.
-3. Set Environment Variables (`NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET`, `CLIENT_URL=https://<your-vercel-domain>`, and `CLOUDINARY_*`).
-4. Verify `GET https://<your-render-url>/api/health` returns `"database":{"engine":"PostgreSQL","connected":true}`.
-5. Run `npm run seed:admin` once against your production `DATABASE_URL` to create your administrator account.
+3. Set Environment Variables (`NODE_ENV=production`, `MONGODB_URI`, `JWT_SECRET`, `CLIENT_URL=https://<your-vercel-domain>`, `CLOUDINARY_*`, and `ADMIN_SEED_*`).
+4. Verify `GET https://<your-render-url>/api/health` returns `"database":{"engine":"MongoDB Atlas","connected":true}`.
+5. Or run `npm run seed:admin` once locally with your `MONGODB_URI` to create your administrator account.
 
 ### 4. Frontend on Vercel
 1. Import the repository on Vercel with Root Directory `frontend` (`frontend/vercel.json` handles SPA routing).

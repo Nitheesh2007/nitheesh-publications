@@ -1,30 +1,39 @@
 import slugify from 'slugify';
-import { isValidUuid, query } from '../config/db.js';
+import { isValidUuid } from '../config/db.js';
+import { Book, Category } from '../models/index.js';
 import { ensureDefaultCategories } from '../services/categorySeedService.js';
 import { mapCategoryRow } from '../utils/mappers.js';
+import { caseInsensitiveExactRegex } from '../utils/regex.js';
 import { isCeremonyPendingLaunch } from './ceremonyController.js';
+
+function countBooksByCategory(books) {
+  const counts = new Map();
+  for (const book of books) {
+    counts.set(book.category, (counts.get(book.category) || 0) + 1);
+  }
+  return counts;
+}
 
 export async function getPublicCategories(req, res, next) {
   try {
     await ensureDefaultCategories();
     const pendingLaunch = await isCeremonyPendingLaunch();
-    const { rows } = await query(
-      `SELECT c.*, COALESCE(b.cnt, 0)::int AS book_count
-       FROM categories c
-       LEFT JOIN (
-         SELECT category, COUNT(*)::int AS cnt
-         FROM books
-         WHERE status = 'published'
-         GROUP BY category
-       ) b ON b.category = c.name
-       WHERE c.is_active = TRUE
-       ORDER BY c.name ASC`
-    );
+    const [categories, publishedBooks] = await Promise.all([
+      Category.find({ isActive: true }).sort({ name: 1 }).lean(),
+      pendingLaunch
+        ? Promise.resolve([])
+        : Book.find({ status: 'published' }).select('category').lean(),
+    ]);
+
+    const counts = countBooksByCategory(publishedBooks);
 
     return res.json({
       success: true,
-      categories: rows.map((row) =>
-        mapCategoryRow(pendingLaunch ? { ...row, book_count: 0 } : row)
+      categories: categories.map((cat) =>
+        mapCategoryRow({
+          ...cat,
+          bookCount: pendingLaunch ? 0 : counts.get(cat.name) || 0,
+        })
       ),
     });
   } catch (error) {
@@ -35,20 +44,21 @@ export async function getPublicCategories(req, res, next) {
 export async function getAdminCategories(req, res, next) {
   try {
     await ensureDefaultCategories();
-    const { rows } = await query(
-      `SELECT c.*, COALESCE(b.cnt, 0)::int AS book_count
-       FROM categories c
-       LEFT JOIN (
-         SELECT category, COUNT(*)::int AS cnt
-         FROM books
-         GROUP BY category
-       ) b ON b.category = c.name
-       ORDER BY c.name ASC`
-    );
+    const [categories, allBooks] = await Promise.all([
+      Category.find({}).sort({ name: 1 }).lean(),
+      Book.find({}).select('category').lean(),
+    ]);
+
+    const counts = countBooksByCategory(allBooks);
 
     return res.json({
       success: true,
-      categories: rows.map(mapCategoryRow),
+      categories: categories.map((cat) =>
+        mapCategoryRow({
+          ...cat,
+          bookCount: counts.get(cat.name) || 0,
+        })
+      ),
     });
   } catch (error) {
     return next(error);
@@ -62,28 +72,29 @@ export async function createCategory(req, res, next) {
     const slug = slugify(name, { lower: true, strict: true });
     const isActive = req.body.isActive !== false;
 
-    const existing = await query(
-      `SELECT id FROM categories WHERE LOWER(name) = LOWER($1) OR slug = $2 LIMIT 1`,
-      [name, slug]
-    );
-    if (existing.rows.length > 0) {
+    const existing = await Category.findOne({
+      $or: [{ name: caseInsensitiveExactRegex(name) }, { slug }],
+    })
+      .select('_id')
+      .lean();
+    if (existing) {
       return res.status(409).json({
         success: false,
         message: 'A category with this name already exists.',
       });
     }
 
-    const { rows } = await query(
-      `INSERT INTO categories (name, slug, description, is_active)
-       VALUES ($1, $2, $3, $4)
-       RETURNING *`,
-      [name, slug, description, isActive]
-    );
+    const created = await Category.create({
+      name,
+      slug,
+      description,
+      isActive,
+    });
 
     return res.status(201).json({
       success: true,
       message: 'Category created successfully.',
-      category: mapCategoryRow(rows[0]),
+      category: mapCategoryRow(created),
     });
   } catch (error) {
     return next(error);
@@ -96,10 +107,7 @@ export async function updateCategory(req, res, next) {
       return res.status(404).json({ success: false, message: 'Category not found.' });
     }
 
-    const found = await query('SELECT * FROM categories WHERE id = $1 LIMIT 1', [
-      req.params.id,
-    ]);
-    const current = found.rows[0];
+    const current = await Category.findById(req.params.id).lean();
     if (!current) {
       return res.status(404).json({ success: false, message: 'Category not found.' });
     }
@@ -112,16 +120,16 @@ export async function updateCategory(req, res, next) {
         ? req.body.description.trim()
         : current.description;
     const nextActive =
-      req.body.isActive !== undefined ? Boolean(req.body.isActive) : current.is_active;
+      req.body.isActive !== undefined ? Boolean(req.body.isActive) : current.isActive;
 
     if (nextName.toLowerCase() !== oldName.toLowerCase()) {
-      const conflict = await query(
-        `SELECT id FROM categories
-         WHERE id <> $1 AND (LOWER(name) = LOWER($2) OR slug = $3)
-         LIMIT 1`,
-        [current.id, nextName, nextSlug]
-      );
-      if (conflict.rows.length > 0) {
+      const conflict = await Category.findOne({
+        _id: { $ne: current._id },
+        $or: [{ name: caseInsensitiveExactRegex(nextName) }, { slug: nextSlug }],
+      })
+        .select('_id')
+        .lean();
+      if (conflict) {
         return res.status(409).json({
           success: false,
           message: 'Another category with this name already exists.',
@@ -129,25 +137,27 @@ export async function updateCategory(req, res, next) {
       }
     }
 
-    const { rows } = await query(
-      `UPDATE categories
-       SET name = $2, slug = $3, description = $4, is_active = $5, updated_at = NOW()
-       WHERE id = $1
-       RETURNING *`,
-      [current.id, nextName, nextSlug, nextDesc, nextActive]
+    const updated = await Category.findByIdAndUpdate(
+      current._id,
+      {
+        $set: {
+          name: nextName,
+          slug: nextSlug,
+          description: nextDesc,
+          isActive: nextActive,
+        },
+      },
+      { new: true }
     );
 
     if (nextName !== oldName) {
-      await query(
-        'UPDATE books SET category = $2, updated_at = NOW() WHERE category = $1',
-        [oldName, nextName]
-      );
+      await Book.updateMany({ category: oldName }, { $set: { category: nextName } });
     }
 
     return res.json({
       success: true,
       message: 'Category updated successfully.',
-      category: mapCategoryRow(rows[0]),
+      category: mapCategoryRow(updated),
     });
   } catch (error) {
     return next(error);
@@ -160,19 +170,12 @@ export async function deleteCategory(req, res, next) {
       return res.status(404).json({ success: false, message: 'Category not found.' });
     }
 
-    const found = await query('SELECT * FROM categories WHERE id = $1 LIMIT 1', [
-      req.params.id,
-    ]);
-    const category = found.rows[0];
+    const category = await Category.findById(req.params.id).lean();
     if (!category) {
       return res.status(404).json({ success: false, message: 'Category not found.' });
     }
 
-    const countRes = await query(
-      'SELECT COUNT(*)::int AS cnt FROM books WHERE category = $1',
-      [category.name]
-    );
-    const booksUsing = Number(countRes.rows[0]?.cnt || 0);
+    const booksUsing = await Book.countDocuments({ category: category.name });
     if (booksUsing > 0) {
       return res.status(400).json({
         success: false,
@@ -180,7 +183,7 @@ export async function deleteCategory(req, res, next) {
       });
     }
 
-    await query('DELETE FROM categories WHERE id = $1', [category.id]);
+    await Category.findByIdAndDelete(category._id);
     return res.json({
       success: true,
       message: 'Category deleted successfully.',

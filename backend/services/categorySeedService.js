@@ -1,5 +1,5 @@
 import slugify from 'slugify';
-import { query } from '../config/db.js';
+import { Category } from '../models/index.js';
 
 const DEFAULT_CATEGORIES = [
   {
@@ -41,16 +41,22 @@ const DEFAULT_CATEGORIES = [
 ];
 
 export async function ensureDefaultCategories() {
-  const { rows } = await query('SELECT COUNT(*)::int AS total FROM categories');
-  if ((rows[0]?.total || 0) > 0) return;
+  const total = await Category.countDocuments();
+  if (total > 0) return;
 
   for (const cat of DEFAULT_CATEGORIES) {
     const slug = slugify(cat.name, { lower: true, strict: true });
-    await query(
-      `INSERT INTO categories (name, slug, description, is_active)
-       VALUES ($1, $2, $3, TRUE)
-       ON CONFLICT (slug) DO NOTHING`,
-      [cat.name, slug, cat.description]
+    await Category.findOneAndUpdate(
+      { slug },
+      {
+        $setOnInsert: {
+          name: cat.name,
+          slug,
+          description: cat.description,
+          isActive: true,
+        },
+      },
+      { upsert: true, new: true }
     );
   }
 }

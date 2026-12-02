@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { Writable } from 'node:stream';
 import bcrypt from 'bcryptjs';
-import { query } from '../config/db.js';
-import { setupTestPostgres } from './testDbHelper.js';
+import { Book, User } from '../models/index.js';
+import { setupTestMongo } from './testDbHelper.js';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase3_test_jwt_secret_key';
 
@@ -38,7 +38,7 @@ const VALID_PDF_TA_2 = Buffer.from('%PDF-1.4 Tamil Edition v2');
 const FAKE_PDF = Buffer.from('NOT_A_REAL_PDF_CONTENT');
 
 async function runPhase3Tests() {
-  console.log('--- Phase 3 Admin Book, Category & Edition Tests (PostgreSQL) ---');
+  console.log('--- Phase 3 Admin Book, Category & Edition Tests (MongoDB Atlas) ---');
 
   const destroyedAssets = [];
   let uploadCounter = 0;
@@ -71,18 +71,21 @@ async function runPhase3Tests() {
     },
   });
 
-  const db = await setupTestPostgres();
+  const db = await setupTestMongo();
   const server = app.listen(0);
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}/api`;
 
   try {
     const adminPass = 'Admin@Phase3Test!';
-    await query(
-      `INSERT INTO users (name, username, email, password_hash, role, status)
-       VALUES ($1, $2, $3, $4, 'admin', 'active')`,
-      ['Nitheesh Yuvaraj', 'admin', 'nitheeshyuvaraj07@gmail.com', await bcrypt.hash(adminPass, 10)]
-    );
+    await User.create({
+      name: 'Nitheesh Yuvaraj',
+      username: 'admin',
+      email: 'nitheeshyuvaraj07@gmail.com',
+      passwordHash: await bcrypt.hash(adminPass, 10),
+      role: 'admin',
+      status: 'active',
+    });
 
     const loginRes = await fetch(`${baseUrl}/admin/login`, {
       method: 'POST',
@@ -221,8 +224,8 @@ async function runPhase3Tests() {
     assert.equal(delBookRes.status, 200);
     assert(destroyedAssets.some((d) => d.publicId === newTam.publicId));
     assert(destroyedAssets.some((d) => d.publicId === book.coverImage.publicId));
-    const remaining = await query('SELECT COUNT(*)::int AS cnt FROM books WHERE id = $1', [book._id]);
-    assert.equal(remaining.rows[0].cnt, 0);
+    const remaining = await Book.countDocuments({ _id: book._id });
+    assert.equal(remaining, 0);
     console.log('✓ Book deletion & Cloudinary asset cleanup verified.');
   } finally {
     setStorageClientForTests(null);

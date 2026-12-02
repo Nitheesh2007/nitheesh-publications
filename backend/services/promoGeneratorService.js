@@ -292,14 +292,27 @@ export async function generatePromoAssetsForCeremony(ceremonyRow) {
   fs.mkdirSync(workDir, { recursive: true });
 
   try {
-    const eventTitle = ceremonyRow.event_title || 'Grand First Book Launching Inauguration';
-    const guestName = formatGuestWithMrs(ceremonyRow.chief_guest_name);
-    const ceremonyNote = normalizeNoteWithMrs(ceremonyRow.ceremony_note, guestName);
-    const guestTitle = ceremonyRow.chief_guest_title || 'Managing Director, Arram charity Trust';
-    const schedule = formatScheduleForMedia(ceremonyRow.launch_date_time);
+    const eventTitle =
+      ceremonyRow.eventTitle || ceremonyRow.event_title || 'Grand First Book Launching Inauguration';
+    const guestName = formatGuestWithMrs(
+      ceremonyRow.chiefGuestName ?? ceremonyRow.chief_guest_name
+    );
+    const ceremonyNote = normalizeNoteWithMrs(
+      ceremonyRow.ceremonyNote ?? ceremonyRow.ceremony_note,
+      guestName
+    );
+    const guestTitle =
+      ceremonyRow.chiefGuestTitle ||
+      ceremonyRow.chief_guest_title ||
+      'Managing Director, Arram charity Trust';
+    const schedule = formatScheduleForMedia(
+      ceremonyRow.launchDateTime ?? ceremonyRow.launch_date_time
+    );
 
     const aiBgB64 = fs.readFileSync(BACKDROP_PATH).toString('base64');
-    const guestUri = await resolveGuestDataUri(ceremonyRow.chief_guest_photo_url || '');
+    const guestUri = await resolveGuestDataUri(
+      ceremonyRow.chiefGuestPhotoUrl ?? ceremonyRow.chief_guest_photo_url ?? ''
+    );
 
     const escTitleHtml = escapeHtml(eventTitle);
     const escNoteHtml = escapeHtml(ceremonyNote);

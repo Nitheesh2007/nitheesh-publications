@@ -1,6 +1,19 @@
-import { isValidUuid, query } from '../config/db.js';
+import { isValidUuid } from '../config/db.js';
+import {
+  ActiveSession,
+  Book,
+  Download,
+  Enquiry,
+  Like,
+  Review,
+  User,
+} from '../models/index.js';
 import { recalculateBookRating } from '../services/bookStatsService.js';
 import { mapEnquiryRow, mapUserRow } from '../utils/mappers.js';
+import {
+  caseInsensitiveContainsRegex,
+  caseInsensitiveExactRegex,
+} from '../utils/regex.js';
 import { sanitizeUser } from '../utils/sanitizeUser.js';
 
 function getLastNMonthsLabels(n = 6) {
@@ -34,99 +47,75 @@ export async function getAdminDashboardStats(req, res, next) {
     const activeSince = new Date(Date.now() - 180 * 1000);
 
     const [
-      bookCountsRes,
-      readerCountsRes,
-      downloadCountsRes,
-      likesCountRes,
-      reviewsCountRes,
-      enquiryCountsRes,
-      activeRes,
-      mostDownloadedRes,
-      highestRatedRes,
-      mostLikedRes,
-      monthlyDlRowsRes,
-      monthlyRegRowsRes,
-      ratingAvgRes,
+      totalBooks,
+      publishedBooks,
+      draftBooks,
+      unpublishedBooks,
+      registeredReaders,
+      dailyRegistrations,
+      monthlyRegistrationsCount,
+      totalDownloads,
+      dailyDownloads,
+      totalLikes,
+      totalReviews,
+      totalEnquiries,
+      pendingEnquiries,
+      activeVisitors,
+      mostDownloaded,
+      highestRated,
+      mostLiked,
+      monthlyDlDocs,
+      monthlyRegDocs,
+      visibleReviews,
     ] = await Promise.all([
-      query(`
-        SELECT
-          COUNT(*)::int AS total_books,
-          COUNT(*) FILTER (WHERE status = 'published')::int AS published_books,
-          COUNT(*) FILTER (WHERE status = 'draft')::int AS draft_books,
-          COUNT(*) FILTER (WHERE status = 'unpublished')::int AS unpublished_books
-        FROM books
-      `),
-      query(
-        `SELECT
-           COUNT(*)::int AS registered_readers,
-           COUNT(*) FILTER (WHERE created_at >= $1)::int AS daily_registrations,
-           COUNT(*) FILTER (WHERE created_at >= $2)::int AS monthly_registrations
-         FROM users
-         WHERE role = 'reader'`,
-        [startOfToday, startOfMonth]
-      ),
-      query(
-        `SELECT
-           COUNT(*)::int AS total_downloads,
-           COUNT(*) FILTER (WHERE downloaded_at >= $1)::int AS daily_downloads
-         FROM downloads`,
-        [startOfToday]
-      ),
-      query('SELECT COUNT(*)::int AS cnt FROM likes'),
-      query('SELECT COUNT(*)::int AS cnt FROM reviews'),
-      query(`
-        SELECT
-          COUNT(*)::int AS total_enquiries,
-          COUNT(*) FILTER (WHERE status = 'pending')::int AS pending_enquiries
-        FROM enquiries
-      `),
-      query(
-        'SELECT COUNT(*)::int AS cnt FROM active_sessions WHERE last_active_at >= $1',
-        [activeSince]
-      ),
-      query(`
-        SELECT id, title, author, category, download_count, like_count, average_rating, review_count
-        FROM books
-        WHERE status = 'published'
-        ORDER BY download_count DESC
-        LIMIT 5
-      `),
-      query(`
-        SELECT id, title, author, category, average_rating, review_count, download_count
-        FROM books
-        WHERE status = 'published' AND review_count > 0
-        ORDER BY average_rating DESC, review_count DESC
-        LIMIT 5
-      `),
-      query(`
-        SELECT id, title, author, category, like_count, download_count
-        FROM books
-        WHERE status = 'published'
-        ORDER BY like_count DESC
-        LIMIT 5
-      `),
-      query('SELECT downloaded_at FROM downloads WHERE downloaded_at >= $1', [
-        sixMonthsAgo,
-      ]),
-      query(
-        `SELECT created_at FROM users WHERE role = 'reader' AND created_at >= $1`,
-        [sixMonthsAgo]
-      ),
-      query(
-        `SELECT COALESCE(AVG(rating), 0)::float AS avg FROM reviews WHERE status = 'visible'`
-      ),
+      Book.countDocuments(),
+      Book.countDocuments({ status: 'published' }),
+      Book.countDocuments({ status: 'draft' }),
+      Book.countDocuments({ status: 'unpublished' }),
+      User.countDocuments({ role: 'reader' }),
+      User.countDocuments({ role: 'reader', createdAt: { $gte: startOfToday } }),
+      User.countDocuments({ role: 'reader', createdAt: { $gte: startOfMonth } }),
+      Download.countDocuments(),
+      Download.countDocuments({ downloadedAt: { $gte: startOfToday } }),
+      Like.countDocuments(),
+      Review.countDocuments(),
+      Enquiry.countDocuments(),
+      Enquiry.countDocuments({ status: 'pending' }),
+      ActiveSession.countDocuments({ lastActiveAt: { $gte: activeSince } }),
+      Book.find({ status: 'published' })
+        .sort({ downloadCount: -1 })
+        .limit(5)
+        .select('title author category downloadCount likeCount averageRating reviewCount')
+        .lean(),
+      Book.find({ status: 'published', reviewCount: { $gt: 0 } })
+        .sort({ averageRating: -1, reviewCount: -1 })
+        .limit(5)
+        .select('title author category averageRating reviewCount downloadCount')
+        .lean(),
+      Book.find({ status: 'published' })
+        .sort({ likeCount: -1 })
+        .limit(5)
+        .select('title author category likeCount downloadCount')
+        .lean(),
+      Download.find({ downloadedAt: { $gte: sixMonthsAgo } })
+        .select('downloadedAt')
+        .lean(),
+      User.find({ role: 'reader', createdAt: { $gte: sixMonthsAgo } })
+        .select('createdAt')
+        .lean(),
+      Review.find({ status: 'visible' }).select('rating').lean(),
     ]);
 
     const dlMap = {};
-    for (const row of monthlyDlRowsRes.rows) {
-      const d = new Date(row.downloaded_at);
+    for (const row of monthlyDlDocs) {
+      const d = new Date(row.downloadedAt);
       const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
       dlMap[key] = (dlMap[key] || 0) + 1;
     }
 
     const regMap = {};
-    for (const row of monthlyRegRowsRes.rows) {
-      const d = new Date(row.created_at);
+    for (const row of monthlyRegDocs) {
+      const d = new Date(row.createdAt);
       const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
       regMap[key] = (regMap[key] || 0) + 1;
     }
@@ -141,49 +130,49 @@ export async function getAdminDashboardStats(req, res, next) {
       count: regMap[m.key] || 0,
     }));
 
-    const bc = bookCountsRes.rows[0] || {};
-    const rc = readerCountsRes.rows[0] || {};
-    const dc = downloadCountsRes.rows[0] || {};
-    const ec = enquiryCountsRes.rows[0] || {};
-    const overallAvg = Number(ratingAvgRes.rows[0]?.avg || 0);
+    const overallAvg =
+      visibleReviews.length > 0
+        ? visibleReviews.reduce((s, r) => s + Number(r.rating || 0), 0) /
+          visibleReviews.length
+        : 0;
 
     const mapCompactBook = (b) => ({
-      _id: b.id,
-      id: b.id,
+      _id: b._id,
+      id: b._id,
       title: b.title,
       author: b.author,
       category: b.category,
-      downloadCount: Number(b.download_count || 0),
-      likeCount: Number(b.like_count || 0),
-      averageRating: Number(b.average_rating || 0),
-      reviewCount: Number(b.review_count || 0),
+      downloadCount: Number(b.downloadCount || 0),
+      likeCount: Number(b.likeCount || 0),
+      averageRating: Number(b.averageRating || 0),
+      reviewCount: Number(b.reviewCount || 0),
     });
 
     return res.json({
       success: true,
       overview: {
-        totalBooks: Number(bc.total_books || 0),
-        publishedBooks: Number(bc.published_books || 0),
-        draftBooks: Number(bc.draft_books || 0),
-        unpublishedBooks: Number(bc.unpublished_books || 0),
-        registeredReaders: Number(rc.registered_readers || 0),
-        dailyRegistrations: Number(rc.daily_registrations || 0),
-        monthlyRegistrations: Number(rc.monthly_registrations || 0),
-        totalDownloads: Number(dc.total_downloads || 0),
-        dailyDownloads: Number(dc.daily_downloads || 0),
-        totalLikes: Number(likesCountRes.rows[0]?.cnt || 0),
-        totalReviews: Number(reviewsCountRes.rows[0]?.cnt || 0),
-        totalEnquiries: Number(ec.total_enquiries || 0),
-        pendingEnquiries: Number(ec.pending_enquiries || 0),
-        activeVisitors: Number(activeRes.rows[0]?.cnt || 0),
+        totalBooks,
+        publishedBooks,
+        draftBooks,
+        unpublishedBooks,
+        registeredReaders,
+        dailyRegistrations,
+        monthlyRegistrations: monthlyRegistrationsCount,
+        totalDownloads,
+        dailyDownloads,
+        totalLikes,
+        totalReviews,
+        totalEnquiries,
+        pendingEnquiries,
+        activeVisitors,
         overallAverageRating: Math.round(overallAvg * 10) / 10,
       },
       charts: {
         monthlyDownloads,
         monthlyRegistrations,
-        mostDownloadedBooks: mostDownloadedRes.rows.map(mapCompactBook),
-        highestRatedBooks: highestRatedRes.rows.map(mapCompactBook),
-        mostLikedBooks: mostLikedRes.rows.map(mapCompactBook),
+        mostDownloadedBooks: mostDownloaded.map(mapCompactBook),
+        highestRatedBooks: highestRated.map(mapCompactBook),
+        mostLikedBooks: mostLiked.map(mapCompactBook),
       },
     });
   } catch (error) {
@@ -202,58 +191,43 @@ export async function listReaders(req, res, next) {
       limit = '20',
     } = req.query;
 
-    const conditions = [`role = 'reader'`];
-    const params = [];
-
+    const filter = { role: 'reader' };
     if (district.trim()) {
-      params.push(district.trim());
-      conditions.push(`LOWER(district) = LOWER($${params.length})`);
+      filter.district = caseInsensitiveExactRegex(district);
     }
     if (state.trim()) {
-      params.push(state.trim());
-      conditions.push(`LOWER(state) = LOWER($${params.length})`);
+      filter.state = caseInsensitiveExactRegex(state);
     }
     if (status && ['active', 'suspended'].includes(status)) {
-      params.push(status);
-      conditions.push(`status = $${params.length}`);
+      filter.status = status;
     }
     if (search.trim()) {
-      params.push(`%${search.trim()}%`);
-      const p = `$${params.length}`;
-      conditions.push(`(name ILIKE ${p} OR mobile ILIKE ${p})`);
+      const rx = caseInsensitiveContainsRegex(search);
+      filter.$or = [{ name: rx }, { mobile: rx }];
     }
 
-    const whereClause = `WHERE ${conditions.join(' AND ')}`;
     const pageNum = Math.max(1, Number(page) || 1);
     const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
     const offset = (pageNum - 1) * limitNum;
 
-    const listParams = [...params, limitNum, offset];
-    const [readersRes, countRes, distRes, stateRes] = await Promise.all([
-      query(
-        `SELECT * FROM users ${whereClause}
-         ORDER BY created_at DESC
-         LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-        listParams
-      ),
-      query(`SELECT COUNT(*)::int AS total FROM users ${whereClause}`, params),
-      query(
-        `SELECT DISTINCT district FROM users WHERE role = 'reader' AND district <> '' ORDER BY district ASC`
-      ),
-      query(
-        `SELECT DISTINCT state FROM users WHERE role = 'reader' AND state <> '' ORDER BY state ASC`
-      ),
+    const [readersDocs, total, allDistricts, allStates] = await Promise.all([
+      User.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(offset)
+        .limit(limitNum)
+        .lean(),
+      User.countDocuments(filter),
+      User.distinct('district', { role: 'reader', district: { $ne: '' } }),
+      User.distinct('state', { role: 'reader', state: { $ne: '' } }),
     ]);
 
-    const total = Number(countRes.rows[0]?.total || 0);
+    const districts = [...allDistricts].filter(Boolean).sort((a, b) => a.localeCompare(b));
+    const states = [...allStates].filter(Boolean).sort((a, b) => a.localeCompare(b));
 
     return res.json({
       success: true,
-      readers: readersRes.rows.map((r) => sanitizeUser(mapUserRow(r))),
-      filters: {
-        districts: distRes.rows.map((r) => r.district),
-        states: stateRes.rows.map((r) => r.state),
-      },
+      readers: readersDocs.map((r) => sanitizeUser(mapUserRow(r))),
+      filters: { districts, states },
       pagination: {
         total,
         page: pageNum,
@@ -272,55 +246,69 @@ export async function getReaderDetailsAdmin(req, res, next) {
       return res.status(404).json({ success: false, message: 'Reader not found.' });
     }
 
-    const readerRes = await query(
-      `SELECT * FROM users WHERE id = $1 AND role = 'reader' LIMIT 1`,
-      [req.params.id]
-    );
-    const readerRow = readerRes.rows[0];
-    if (!readerRow) {
+    const readerDoc = await User.findOne({
+      _id: req.params.id,
+      role: 'reader',
+    }).lean();
+    if (!readerDoc) {
       return res.status(404).json({ success: false, message: 'Reader not found.' });
     }
 
-    const [dlRes, revRes] = await Promise.all([
-      query(
-        `SELECT d.*, b.title, b.author
-         FROM downloads d
-         JOIN books b ON b.id = d.book_id
-         WHERE d.reader_id = $1
-         ORDER BY d.downloaded_at DESC
-         LIMIT 50`,
-        [readerRow.id]
-      ),
-      query(
-        `SELECT r.*, b.title, b.author
-         FROM reviews r
-         JOIN books b ON b.id = r.book_id
-         WHERE r.reader_id = $1
-         ORDER BY r.created_at DESC
-         LIMIT 50`,
-        [readerRow.id]
-      ),
+    const [dlDocs, revDocs] = await Promise.all([
+      Download.find({ readerId: readerDoc._id })
+        .sort({ downloadedAt: -1 })
+        .limit(50)
+        .lean(),
+      Review.find({ readerId: readerDoc._id })
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean(),
     ]);
+
+    const bookIds = [
+      ...new Set([
+        ...dlDocs.map((d) => d.bookId),
+        ...revDocs.map((r) => r.bookId),
+      ].filter(Boolean)),
+    ];
+    const books = bookIds.length
+      ? await Book.find({ _id: { $in: bookIds } }).select('title author').lean()
+      : [];
+    const bookMap = new Map(books.map((b) => [b._id, b]));
 
     return res.json({
       success: true,
-      reader: sanitizeUser(mapUserRow(readerRow)),
-      downloads: dlRes.rows.map((d) => ({
-        _id: d.id,
-        id: d.id,
-        language: d.language,
-        downloadedAt: d.downloaded_at,
-        bookId: { _id: d.book_id, title: d.title, author: d.author },
-      })),
-      reviews: revRes.rows.map((r) => ({
-        _id: r.id,
-        id: r.id,
-        rating: Number(r.rating),
-        reviewText: r.review_text,
-        status: r.status,
-        createdAt: r.created_at,
-        bookId: { _id: r.book_id, title: r.title, author: r.author },
-      })),
+      reader: sanitizeUser(mapUserRow(readerDoc)),
+      downloads: dlDocs.map((d) => {
+        const b = bookMap.get(d.bookId);
+        return {
+          _id: d._id,
+          id: d._id,
+          language: d.language,
+          downloadedAt: d.downloadedAt,
+          bookId: {
+            _id: d.bookId,
+            title: b?.title || '',
+            author: b?.author || '',
+          },
+        };
+      }),
+      reviews: revDocs.map((r) => {
+        const b = bookMap.get(r.bookId);
+        return {
+          _id: r._id,
+          id: r._id,
+          rating: Number(r.rating),
+          reviewText: r.reviewText,
+          status: r.status,
+          createdAt: r.createdAt,
+          bookId: {
+            _id: r.bookId,
+            title: b?.title || '',
+            author: b?.author || '',
+          },
+        };
+      }),
     });
   } catch (error) {
     return next(error);
@@ -340,20 +328,19 @@ export async function updateReaderStatusAdmin(req, res, next) {
       });
     }
 
-    const { rows } = await query(
-      `UPDATE users SET status = $2, updated_at = NOW()
-       WHERE id = $1 AND role = 'reader'
-       RETURNING *`,
-      [req.params.id, status]
+    const updated = await User.findOneAndUpdate(
+      { _id: req.params.id, role: 'reader' },
+      { $set: { status } },
+      { new: true }
     );
-    if (!rows[0]) {
+    if (!updated) {
       return res.status(404).json({ success: false, message: 'Reader not found.' });
     }
 
     return res.json({
       success: true,
       message: `Reader account marked as ${status}.`,
-      reader: sanitizeUser(mapUserRow(rows[0])),
+      reader: sanitizeUser(mapUserRow(updated)),
     });
   } catch (error) {
     return next(error);
@@ -370,55 +357,59 @@ export async function listAdminReviews(req, res, next) {
       limit = '20',
     } = req.query;
 
-    const conditions = [];
-    const params = [];
-
+    const filter = {};
     if (bookId && isValidUuid(bookId)) {
-      params.push(bookId);
-      conditions.push(`r.book_id = $${params.length}`);
+      filter.bookId = bookId;
     }
     if (status && ['visible', 'hidden'].includes(status)) {
-      params.push(status);
-      conditions.push(`r.status = $${params.length}`);
+      filter.status = status;
     }
     if (search.trim()) {
-      params.push(`%${search.trim()}%`);
-      conditions.push(`r.review_text ILIKE $${params.length}`);
+      filter.reviewText = caseInsensitiveContainsRegex(search);
     }
 
-    const whereClause =
-      conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const pageNum = Math.max(1, Number(page) || 1);
     const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
     const offset = (pageNum - 1) * limitNum;
 
-    const listParams = [...params, limitNum, offset];
-    const [revRes, countRes] = await Promise.all([
-      query(
-        `SELECT r.*, b.title AS book_title, b.author AS book_author, u.name AS reader_name, u.mobile AS reader_mobile
-         FROM reviews r
-         JOIN books b ON b.id = r.book_id
-         JOIN users u ON u.id = r.reader_id
-         ${whereClause}
-         ORDER BY r.created_at DESC
-         LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-        listParams
-      ),
-      query(`SELECT COUNT(*)::int AS total FROM reviews r ${whereClause}`, params),
+    const [revDocs, total] = await Promise.all([
+      Review.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(offset)
+        .limit(limitNum)
+        .lean(),
+      Review.countDocuments(filter),
     ]);
 
-    const reviews = revRes.rows.map((r) => ({
-      _id: r.id,
-      id: r.id,
-      rating: Number(r.rating),
-      reviewText: r.review_text,
-      status: r.status,
-      createdAt: r.created_at,
-      bookId: { _id: r.book_id, title: r.book_title, author: r.book_author },
-      readerId: { _id: r.reader_id, name: r.reader_name, mobile: r.reader_mobile },
-    }));
+    const bookIds = [...new Set(revDocs.map((r) => r.bookId).filter(Boolean))];
+    const readerIds = [...new Set(revDocs.map((r) => r.readerId).filter(Boolean))];
 
-    const total = Number(countRes.rows[0]?.total || 0);
+    const [books, readers] = await Promise.all([
+      bookIds.length
+        ? Book.find({ _id: { $in: bookIds } }).select('title author').lean()
+        : Promise.resolve([]),
+      readerIds.length
+        ? User.find({ _id: { $in: readerIds } }).select('name mobile').lean()
+        : Promise.resolve([]),
+    ]);
+
+    const bookMap = new Map(books.map((b) => [b._id, b]));
+    const readerMap = new Map(readers.map((u) => [u._id, u]));
+
+    const reviews = revDocs.map((r) => {
+      const b = bookMap.get(r.bookId);
+      const u = readerMap.get(r.readerId);
+      return {
+        _id: r._id,
+        id: r._id,
+        rating: Number(r.rating),
+        reviewText: r.reviewText,
+        status: r.status,
+        createdAt: r.createdAt,
+        bookId: { _id: r.bookId, title: b?.title || '', author: b?.author || '' },
+        readerId: { _id: r.readerId, name: u?.name || '', mobile: u?.mobile || '' },
+      };
+    });
 
     return res.json({
       success: true,
@@ -448,23 +439,23 @@ export async function updateReviewVisibilityAdmin(req, res, next) {
       });
     }
 
-    const { rows } = await query(
-      `UPDATE reviews SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING *`,
-      [req.params.id, status]
+    const review = await Review.findByIdAndUpdate(
+      req.params.id,
+      { $set: { status } },
+      { new: true }
     );
-    const review = rows[0];
     if (!review) {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
-    await recalculateBookRating(review.book_id);
+    await recalculateBookRating(review.bookId);
 
     return res.json({
       success: true,
       message: `Review marked as ${status}.`,
       review: {
-        _id: review.id,
-        id: review.id,
+        _id: review._id,
+        id: review._id,
         status: review.status,
       },
     });
@@ -478,14 +469,11 @@ export async function deleteReviewAdmin(req, res, next) {
     if (!isValidUuid(req.params.id)) {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
-    const { rows } = await query(
-      'DELETE FROM reviews WHERE id = $1 RETURNING book_id',
-      [req.params.id]
-    );
-    if (!rows[0]) {
+    const deleted = await Review.findByIdAndDelete(req.params.id);
+    if (!deleted) {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
-    await recalculateBookRating(rows[0].book_id);
+    await recalculateBookRating(deleted.bookId);
 
     return res.json({
       success: true,
@@ -499,41 +487,32 @@ export async function deleteReviewAdmin(req, res, next) {
 export async function listEnquiriesAdmin(req, res, next) {
   try {
     const { status = '', search = '', page = '1', limit = '20' } = req.query;
-    const conditions = [];
-    const params = [];
+    const filter = {};
 
     if (status && ['pending', 'resolved'].includes(status)) {
-      params.push(status);
-      conditions.push(`status = $${params.length}`);
+      filter.status = status;
     }
     if (search.trim()) {
-      params.push(`%${search.trim()}%`);
-      const p = `$${params.length}`;
-      conditions.push(`(name ILIKE ${p} OR email ILIKE ${p} OR subject ILIKE ${p})`);
+      const rx = caseInsensitiveContainsRegex(search);
+      filter.$or = [{ name: rx }, { email: rx }, { subject: rx }];
     }
 
-    const whereClause =
-      conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const pageNum = Math.max(1, Number(page) || 1);
     const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
     const offset = (pageNum - 1) * limitNum;
 
-    const listParams = [...params, limitNum, offset];
-    const [enqRes, countRes] = await Promise.all([
-      query(
-        `SELECT * FROM enquiries ${whereClause}
-         ORDER BY created_at DESC
-         LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-        listParams
-      ),
-      query(`SELECT COUNT(*)::int AS total FROM enquiries ${whereClause}`, params),
+    const [enqDocs, total] = await Promise.all([
+      Enquiry.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(offset)
+        .limit(limitNum)
+        .lean(),
+      Enquiry.countDocuments(filter),
     ]);
-
-    const total = Number(countRes.rows[0]?.total || 0);
 
     return res.json({
       success: true,
-      enquiries: enqRes.rows.map(mapEnquiryRow),
+      enquiries: enqDocs.map(mapEnquiryRow),
       pagination: {
         total,
         page: pageNum,
@@ -559,18 +538,19 @@ export async function updateEnquiryStatusAdmin(req, res, next) {
       });
     }
 
-    const { rows } = await query(
-      `UPDATE enquiries SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING *`,
-      [req.params.id, status]
+    const updated = await Enquiry.findByIdAndUpdate(
+      req.params.id,
+      { $set: { status } },
+      { new: true }
     );
-    if (!rows[0]) {
+    if (!updated) {
       return res.status(404).json({ success: false, message: 'Enquiry not found.' });
     }
 
     return res.json({
       success: true,
       message: `Enquiry marked as ${status}.`,
-      enquiry: mapEnquiryRow(rows[0]),
+      enquiry: mapEnquiryRow(updated),
     });
   } catch (error) {
     return next(error);
@@ -582,11 +562,8 @@ export async function deleteEnquiryAdmin(req, res, next) {
     if (!isValidUuid(req.params.id)) {
       return res.status(404).json({ success: false, message: 'Enquiry not found.' });
     }
-    const { rows } = await query(
-      'DELETE FROM enquiries WHERE id = $1 RETURNING id',
-      [req.params.id]
-    );
-    if (!rows[0]) {
+    const deleted = await Enquiry.findByIdAndDelete(req.params.id);
+    if (!deleted) {
       return res.status(404).json({ success: false, message: 'Enquiry not found.' });
     }
     return res.json({

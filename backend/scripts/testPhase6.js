@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
-import { query } from '../config/db.js';
-import { setupTestPostgres } from './testDbHelper.js';
+import { Book, Download, Enquiry, Review, User } from '../models/index.js';
+import { setupTestMongo } from './testDbHelper.js';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase6_test_jwt_secret';
 
@@ -27,8 +27,8 @@ function cookieHeader(map) {
 }
 
 async function runPhase6Tests() {
-  console.log('--- Phase 6 Admin Management & Analytics Verification (PostgreSQL) ---');
-  const db = await setupTestPostgres();
+  console.log('--- Phase 6 Admin Management & Analytics Verification (MongoDB Atlas) ---');
+  const db = await setupTestMongo();
 
   const server = app.listen(0);
   const { port } = server.address();
@@ -36,45 +36,61 @@ async function runPhase6Tests() {
 
   try {
     const adminPass = 'Admin@Phase6!';
-    await query(
-      `INSERT INTO users (name, username, email, password_hash, role)
-       VALUES ($1, 'admin', 'nitheeshyuvaraj07@gmail.com', $2, 'admin')`,
-      ['Nitheesh Yuvaraj', await bcrypt.hash(adminPass, 10)]
-    );
+    await User.create({
+      name: 'Nitheesh Yuvaraj',
+      username: 'admin',
+      email: 'nitheeshyuvaraj07@gmail.com',
+      passwordHash: await bcrypt.hash(adminPass, 10),
+      role: 'admin',
+    });
 
-    const readerRes = await query(
-      `INSERT INTO users (name, mobile, district, state, password_hash, role)
-       VALUES ('Divya Subramanian', '9876543219', 'Coimbatore', 'Tamil Nadu', $1, 'reader')
-       RETURNING id`,
-      [await bcrypt.hash('Reader@123!', 10)]
-    );
-    const readerId = readerRes.rows[0].id;
+    const readerDoc = await User.create({
+      name: 'Divya Subramanian',
+      mobile: '9876543219',
+      district: 'Coimbatore',
+      state: 'Tamil Nadu',
+      passwordHash: await bcrypt.hash('Reader@123!', 10),
+      role: 'reader',
+    });
+    const readerId = readerDoc._id;
 
-    const bookRes = await query(
-      `INSERT INTO books (title, slug, author, description, category, status, download_count, average_rating, review_count)
-       VALUES ('Tamil Classics', 'tamil-classics', 'Nitheesh Yuvaraj', 'Literature guide.', 'Tamil Literature', 'published', 12, 5, 1)
-       RETURNING id`
-    );
-    const bookId = bookRes.rows[0].id;
+    const bookDoc = await Book.create({
+      title: 'Tamil Classics',
+      slug: 'tamil-classics',
+      author: 'Nitheesh Yuvaraj',
+      description: 'Literature guide.',
+      category: 'Tamil Literature',
+      status: 'published',
+      downloadCount: 12,
+      averageRating: 5,
+      reviewCount: 1,
+    });
+    const bookId = bookDoc._id;
 
-    await query(
-      `INSERT INTO downloads (book_id, reader_id, language) VALUES ($1, $2, 'Tamil')`,
-      [bookId, readerId]
-    );
+    await Download.create({
+      bookId,
+      readerId,
+      language: 'Tamil',
+    });
 
-    const revRes = await query(
-      `INSERT INTO reviews (book_id, reader_id, rating, review_text, status)
-       VALUES ($1, $2, 5, 'Wonderful Tamil literary collection!', 'visible') RETURNING id`,
-      [bookId, readerId]
-    );
-    const reviewId = revRes.rows[0].id;
+    const revDoc = await Review.create({
+      bookId,
+      readerId,
+      rating: 5,
+      reviewText: 'Wonderful Tamil literary collection!',
+      status: 'visible',
+    });
+    const reviewId = revDoc._id;
 
-    const enqInsert = await query(
-      `INSERT INTO enquiries (name, mobile, email, subject, message, status)
-       VALUES ('Karthik', '9840123456', 'karthik@example.com', 'Publishing enquiry', 'Would like to discuss a new manuscript.', 'pending')
-       RETURNING id`
-    );
-    const enquiryId = enqInsert.rows[0].id;
+    const enqDoc = await Enquiry.create({
+      name: 'Karthik',
+      mobile: '9840123456',
+      email: 'karthik@example.com',
+      subject: 'Publishing enquiry',
+      message: 'Would like to discuss a new manuscript.',
+      status: 'pending',
+    });
+    const enquiryId = enqDoc._id;
 
     const loginRes = await fetch(`${baseUrl}/admin/login`, {
       method: 'POST',
@@ -129,9 +145,9 @@ async function runPhase6Tests() {
       body: JSON.stringify({ status: 'hidden' }),
     });
     assert.equal(hideRevRes.status, 200);
-    const bookCheck = await query('SELECT review_count, average_rating FROM books WHERE id = $1', [bookId]);
-    assert.equal(Number(bookCheck.rows[0].review_count), 0);
-    assert.equal(Number(bookCheck.rows[0].average_rating), 0);
+    const bookCheck = await Book.findById(bookId).select('reviewCount averageRating').lean();
+    assert.equal(Number(bookCheck.reviewCount), 0);
+    assert.equal(Number(bookCheck.averageRating), 0);
 
     const delRevRes = await fetch(`${baseUrl}/admin/reviews/${reviewId}`, {
       method: 'DELETE',

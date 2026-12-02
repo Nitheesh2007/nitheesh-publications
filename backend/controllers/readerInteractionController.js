@@ -1,27 +1,28 @@
 import jwt from 'jsonwebtoken';
-import { isValidUuid, query } from '../config/db.js';
+import { isValidUuid } from '../config/db.js';
 import env from '../config/env.js';
+import { Book, Download, Like, Review, User } from '../models/index.js';
 import {
   recalculateBookLikes,
   recalculateBookRating,
 } from '../services/bookStatsService.js';
 import { openPdfReadStream } from '../services/storageService.js';
 
-function mapPublicReviewRow(row) {
+function mapPublicReviewRow(review, readerName = 'Verified Reader') {
   return {
-    _id: row.id,
-    id: row.id,
-    bookId: row.book_id,
+    _id: review._id,
+    id: review._id,
+    bookId: review.bookId,
     readerId: {
-      _id: row.reader_id,
-      id: row.reader_id,
-      name: row.reader_name || 'Verified Reader',
+      _id: review.readerId,
+      id: review.readerId,
+      name: readerName,
     },
-    rating: Number(row.rating),
-    reviewText: row.review_text,
-    status: row.status,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    rating: Number(review.rating),
+    reviewText: review.reviewText,
+    status: review.status,
+    createdAt: review.createdAt,
+    updatedAt: review.updatedAt,
   };
 }
 
@@ -34,11 +35,7 @@ export async function downloadBookEdition(req, res, next) {
       return res.status(404).json({ success: false, message: 'Book not found.' });
     }
 
-    const bookRes = await query(
-      `SELECT id, slug, status FROM books WHERE id = $1 AND status = 'published' LIMIT 1`,
-      [id]
-    );
-    const book = bookRes.rows[0];
+    const book = await Book.findOne({ _id: id, status: 'published' }).lean();
     if (!book) {
       return res.status(404).json({
         success: false,
@@ -46,34 +43,31 @@ export async function downloadBookEdition(req, res, next) {
       });
     }
 
-    const edRes = await query(
-      'SELECT id FROM book_editions WHERE book_id = $1 AND language = $2 LIMIT 1',
-      [book.id, language]
-    );
-    if (!edRes.rows[0]) {
+    const edition = (book.editions || []).find((ed) => ed.language === language);
+    if (!edition) {
       return res.status(404).json({
         success: false,
         message: `${language} edition is not available for this book.`,
       });
     }
 
-    await query(
-      `INSERT INTO downloads (book_id, reader_id, language) VALUES ($1, $2, $3)`,
-      [book.id, req.user._id, language]
-    );
+    await Download.create({
+      bookId: book._id,
+      readerId: req.user._id,
+      language,
+      downloadedAt: new Date(),
+    });
 
-    const updatedRes = await query(
-      `UPDATE books
-       SET download_count = download_count + 1, updated_at = NOW()
-       WHERE id = $1
-       RETURNING download_count`,
-      [book.id]
+    const updatedBook = await Book.findByIdAndUpdate(
+      book._id,
+      { $inc: { downloadCount: 1 } },
+      { new: true }
     );
 
     const downloadToken = jwt.sign(
       {
         purpose: 'pdf_download',
-        bookId: book.id,
+        bookId: book._id,
         readerId: req.user._id,
         language,
       },
@@ -88,8 +82,8 @@ export async function downloadBookEdition(req, res, next) {
       success: true,
       message: `Prepared ${language} PDF download.`,
       filename,
-      downloadCount: Number(updatedRes.rows[0]?.download_count || 1),
-      downloadPath: `/api/books/${book.id}/download-file?token=${encodeURIComponent(downloadToken)}`,
+      downloadCount: Number(updatedBook?.downloadCount || 1),
+      downloadPath: `/api/books/${book._id}/download-file?token=${encodeURIComponent(downloadToken)}`,
     });
   } catch (error) {
     return next(error);
@@ -122,22 +116,14 @@ export async function streamDownloadedPdf(req, res, next) {
       return res.status(404).json({ success: false, message: 'Book unavailable.' });
     }
 
-    const { rows } = await query(
-      `SELECT b.slug, be.file_url
-       FROM books b
-       JOIN book_editions be ON be.book_id = b.id AND be.language = $2
-       WHERE b.id = $1 AND b.status = 'published'
-       LIMIT 1`,
-      [req.params.id, decoded.language]
-    );
-
-    const row = rows[0];
-    if (!row?.file_url) {
+    const book = await Book.findOne({ _id: req.params.id, status: 'published' }).lean();
+    const edition = (book?.editions || []).find((ed) => ed.language === decoded.language);
+    if (!edition?.fileUrl) {
       return res.status(404).json({ success: false, message: 'Edition file not found.' });
     }
 
-    const stream = await openPdfReadStream(row.file_url);
-    const filename = `${row.slug || 'book'}-${decoded.language.toLowerCase()}.pdf`;
+    const stream = await openPdfReadStream(edition.fileUrl);
+    const filename = `${book.slug || 'book'}-${decoded.language.toLowerCase()}.pdf`;
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     stream.pipe(res);
@@ -153,22 +139,20 @@ export async function likeBook(req, res, next) {
       return res.status(404).json({ success: false, message: 'Book not found.' });
     }
 
-    const bookCheck = await query(
-      `SELECT id FROM books WHERE id = $1 AND status = 'published' LIMIT 1`,
-      [id]
-    );
-    if (!bookCheck.rows[0]) {
+    const book = await Book.findOne({ _id: id, status: 'published' })
+      .select('_id')
+      .lean();
+    if (!book) {
       return res.status(404).json({
         success: false,
         message: 'Book not found or not published.',
       });
     }
 
-    await query(
-      `INSERT INTO likes (book_id, reader_id)
-       VALUES ($1, $2)
-       ON CONFLICT (book_id, reader_id) DO NOTHING`,
-      [id, req.user._id]
+    await Like.findOneAndUpdate(
+      { bookId: id, readerId: req.user._id },
+      { $setOnInsert: { bookId: id, readerId: req.user._id, createdAt: new Date() } },
+      { upsert: true, new: true }
     );
 
     const likeCount = await recalculateBookLikes(id);
@@ -190,21 +174,17 @@ export async function unlikeBook(req, res, next) {
       return res.status(404).json({ success: false, message: 'Book not found.' });
     }
 
-    const bookCheck = await query(
-      `SELECT id FROM books WHERE id = $1 AND status = 'published' LIMIT 1`,
-      [id]
-    );
-    if (!bookCheck.rows[0]) {
+    const book = await Book.findOne({ _id: id, status: 'published' })
+      .select('_id')
+      .lean();
+    if (!book) {
       return res.status(404).json({
         success: false,
         message: 'Book not found or not published.',
       });
     }
 
-    await query('DELETE FROM likes WHERE book_id = $1 AND reader_id = $2', [
-      id,
-      req.user._id,
-    ]);
+    await Like.deleteOne({ bookId: id, readerId: req.user._id });
     const likeCount = await recalculateBookLikes(id);
 
     return res.status(200).json({
@@ -224,11 +204,9 @@ export async function listBookReviews(req, res, next) {
       return res.status(404).json({ success: false, message: 'Book not found.' });
     }
 
-    const bookRes = await query(
-      `SELECT id, average_rating, review_count FROM books WHERE id = $1 AND status = 'published' LIMIT 1`,
-      [id]
-    );
-    const book = bookRes.rows[0];
+    const book = await Book.findOne({ _id: id, status: 'published' })
+      .select('_id averageRating reviewCount')
+      .lean();
     if (!book) {
       return res.status(404).json({ success: false, message: 'Book not found.' });
     }
@@ -237,40 +215,43 @@ export async function listBookReviews(req, res, next) {
     const limit = Math.min(30, Math.max(1, Number(req.query.limit) || 10));
     const offset = (page - 1) * limit;
 
-    const [reviewsRes, countRes, myRevRes] = await Promise.all([
-      query(
-        `SELECT r.*, u.name AS reader_name
-         FROM reviews r
-         JOIN users u ON u.id = r.reader_id
-         WHERE r.book_id = $1 AND r.status = 'visible'
-         ORDER BY r.created_at DESC
-         LIMIT $2 OFFSET $3`,
-        [id, limit, offset]
-      ),
-      query(
-        `SELECT COUNT(*)::int AS total FROM reviews WHERE book_id = $1 AND status = 'visible'`,
-        [id]
-      ),
+    const [reviewDocs, total, myReviewDoc] = await Promise.all([
+      Review.find({ bookId: id, status: 'visible' })
+        .sort({ createdAt: -1 })
+        .skip(offset)
+        .limit(limit)
+        .lean(),
+      Review.countDocuments({ bookId: id, status: 'visible' }),
       req.user?.role === 'reader'
-        ? query(
-            `SELECT r.*, u.name AS reader_name
-             FROM reviews r
-             JOIN users u ON u.id = r.reader_id
-             WHERE r.book_id = $1 AND r.reader_id = $2
-             LIMIT 1`,
-            [id, req.user._id]
-          )
-        : Promise.resolve({ rows: [] }),
+        ? Review.findOne({ bookId: id, readerId: req.user._id }).lean()
+        : Promise.resolve(null),
     ]);
 
-    const total = Number(countRes.rows[0]?.total || 0);
+    const readerIds = [
+      ...new Set(
+        [...reviewDocs, ...(myReviewDoc ? [myReviewDoc] : [])]
+          .map((r) => r.readerId)
+          .filter(Boolean)
+      ),
+    ];
+    const readers = readerIds.length
+      ? await User.find({ _id: { $in: readerIds } }).select('name').lean()
+      : [];
+    const readerNameMap = new Map(readers.map((u) => [u._id, u.name]));
 
     return res.json({
       success: true,
-      averageRating: Number(book.average_rating || 0),
-      reviewCount: Number(book.review_count || 0),
-      myReview: myRevRes.rows[0] ? mapPublicReviewRow(myRevRes.rows[0]) : null,
-      reviews: reviewsRes.rows.map(mapPublicReviewRow),
+      averageRating: Number(book.averageRating || 0),
+      reviewCount: Number(book.reviewCount || 0),
+      myReview: myReviewDoc
+        ? mapPublicReviewRow(
+            myReviewDoc,
+            readerNameMap.get(myReviewDoc.readerId) || 'Verified Reader'
+          )
+        : null,
+      reviews: reviewDocs.map((r) =>
+        mapPublicReviewRow(r, readerNameMap.get(r.readerId) || 'Verified Reader')
+      ),
       pagination: {
         total,
         page,
@@ -292,45 +273,44 @@ export async function createBookReview(req, res, next) {
       return res.status(404).json({ success: false, message: 'Book not found.' });
     }
 
-    const bookRes = await query(
-      `SELECT id FROM books WHERE id = $1 AND status = 'published' LIMIT 1`,
-      [id]
-    );
-    if (!bookRes.rows[0]) {
+    const book = await Book.findOne({ _id: id, status: 'published' })
+      .select('_id')
+      .lean();
+    if (!book) {
       return res.status(404).json({
         success: false,
         message: 'Book not found or not published.',
       });
     }
 
-    const existing = await query(
-      'SELECT id FROM reviews WHERE book_id = $1 AND reader_id = $2 LIMIT 1',
-      [id, req.user._id]
-    );
-    if (existing.rows.length > 0) {
+    const existing = await Review.findOne({ bookId: id, readerId: req.user._id })
+      .select('_id')
+      .lean();
+    if (existing) {
       return res.status(409).json({
         success: false,
         message: 'You have already reviewed this book. You can edit your existing review.',
       });
     }
 
-    const { rows } = await query(
-      `INSERT INTO reviews (book_id, reader_id, rating, review_text, status)
-       VALUES ($1, $2, $3, $4, 'visible')
-       RETURNING *`,
-      [id, req.user._id, rating, reviewText.trim()]
-    );
+    const created = await Review.create({
+      bookId: id,
+      readerId: req.user._id,
+      rating,
+      reviewText: reviewText.trim(),
+      status: 'visible',
+    });
 
     const stats = await recalculateBookRating(id);
 
     return res.status(201).json({
       success: true,
       message: 'Thank you for your review!',
-      review: mapPublicReviewRow({ ...rows[0], reader_name: req.user.name }),
+      review: mapPublicReviewRow(created, req.user.name),
       ...stats,
     });
   } catch (error) {
-    if (error?.code === '23505') {
+    if (error?.code === 11000) {
       return res.status(409).json({
         success: false,
         message: 'You have already reviewed this book.',
@@ -346,15 +326,12 @@ export async function updateReview(req, res, next) {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
-    const found = await query('SELECT * FROM reviews WHERE id = $1 LIMIT 1', [
-      req.params.id,
-    ]);
-    const review = found.rows[0];
+    const review = await Review.findById(req.params.id).lean();
     if (!review) {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
-    if (review.reader_id !== req.user._id) {
+    if (review.readerId !== req.user._id) {
       return res.status(403).json({
         success: false,
         message: 'You can only edit your own reviews.',
@@ -362,20 +339,18 @@ export async function updateReview(req, res, next) {
     }
 
     const { rating, reviewText } = req.body;
-    const { rows } = await query(
-      `UPDATE reviews
-       SET rating = $2, review_text = $3, updated_at = NOW()
-       WHERE id = $1
-       RETURNING *`,
-      [review.id, rating, reviewText.trim()]
+    const updated = await Review.findByIdAndUpdate(
+      review._id,
+      { $set: { rating, reviewText: reviewText.trim() } },
+      { new: true }
     );
 
-    const stats = await recalculateBookRating(review.book_id);
+    const stats = await recalculateBookRating(review.bookId);
 
     return res.json({
       success: true,
       message: 'Review updated successfully.',
-      review: mapPublicReviewRow({ ...rows[0], reader_name: req.user.name }),
+      review: mapPublicReviewRow(updated, req.user.name),
       ...stats,
     });
   } catch (error) {
@@ -389,23 +364,20 @@ export async function deleteReview(req, res, next) {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
-    const found = await query('SELECT * FROM reviews WHERE id = $1 LIMIT 1', [
-      req.params.id,
-    ]);
-    const review = found.rows[0];
+    const review = await Review.findById(req.params.id).lean();
     if (!review) {
       return res.status(404).json({ success: false, message: 'Review not found.' });
     }
 
-    if (review.reader_id !== req.user._id) {
+    if (review.readerId !== req.user._id) {
       return res.status(403).json({
         success: false,
         message: 'You can only delete your own reviews.',
       });
     }
 
-    await query('DELETE FROM reviews WHERE id = $1', [review.id]);
-    const stats = await recalculateBookRating(review.book_id);
+    await Review.findByIdAndDelete(review._id);
+    const stats = await recalculateBookRating(review.bookId);
 
     return res.json({
       success: true,

@@ -9,8 +9,9 @@ dist/
 .env.local
 .env.*.local
 
-# Local embedded PostgreSQL cluster & runtime uploads
+# Local database stores & runtime uploads
 backend/.pgdata/
+backend/.mongodata.json
 backend/uploads/
 
 # Logs & OS artifacts

@@ -1,5 +1,12 @@
 import crypto from 'crypto';
-import { query } from '../config/db.js';
+import {
+  ActiveSession,
+  Book,
+  Download,
+  Enquiry,
+  Review,
+  User,
+} from '../models/index.js';
 import { mapEnquiryRow } from '../utils/mappers.js';
 import { isCeremonyPendingLaunch } from './ceremonyController.js';
 
@@ -9,29 +16,30 @@ export async function getPublicStats(req, res, next) {
   try {
     const activeSince = new Date(Date.now() - ACTIVE_WINDOW_MS);
 
-    const [pendingLaunch, booksRes, readersRes, downloadsRes, reviewsRes, activeRes] =
-      await Promise.all([
-        isCeremonyPendingLaunch(),
-        query(`SELECT COUNT(*)::int AS cnt FROM books WHERE status = 'published'`),
-        query(
-          `SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'reader' AND status = 'active'`
-        ),
-        query(`SELECT COUNT(*)::int AS cnt FROM downloads`),
-        query(`SELECT COUNT(*)::int AS cnt FROM reviews WHERE status = 'visible'`),
-        query(
-          `SELECT COUNT(*)::int AS cnt FROM active_sessions WHERE last_active_at >= $1`,
-          [activeSince]
-        ),
-      ]);
+    const [
+      pendingLaunch,
+      totalPublishedBooks,
+      totalRegisteredReaders,
+      totalDownloads,
+      totalReviews,
+      activeVisitors,
+    ] = await Promise.all([
+      isCeremonyPendingLaunch(),
+      Book.countDocuments({ status: 'published' }),
+      User.countDocuments({ role: 'reader', status: 'active' }),
+      Download.countDocuments(),
+      Review.countDocuments({ status: 'visible' }),
+      ActiveSession.countDocuments({ lastActiveAt: { $gte: activeSince } }),
+    ]);
 
     return res.json({
       success: true,
       stats: {
-        totalPublishedBooks: pendingLaunch ? 0 : Number(booksRes.rows[0]?.cnt || 0),
-        totalRegisteredReaders: Number(readersRes.rows[0]?.cnt || 0),
-        totalDownloads: Number(downloadsRes.rows[0]?.cnt || 0),
-        totalReviews: Number(reviewsRes.rows[0]?.cnt || 0),
-        activeVisitors: Number(activeRes.rows[0]?.cnt || 0),
+        totalPublishedBooks: pendingLaunch ? 0 : totalPublishedBooks,
+        totalRegisteredReaders,
+        totalDownloads,
+        totalReviews,
+        activeVisitors,
       },
     });
   } catch (error) {
@@ -50,27 +58,22 @@ export async function recordHeartbeat(req, res, next) {
     const staleCutoff = new Date(Date.now() - 10 * 60 * 1000);
     const activeSince = new Date(Date.now() - ACTIVE_WINDOW_MS);
 
-    await query(
-      `INSERT INTO active_sessions (session_id, user_id, last_active_at)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (session_id)
-       DO UPDATE SET user_id = EXCLUDED.user_id, last_active_at = EXCLUDED.last_active_at`,
-      [rawSessionId, req.user?._id || null, now]
+    await ActiveSession.findOneAndUpdate(
+      { _id: rawSessionId },
+      { $set: { userId: req.user?._id || null, lastActiveAt: now } },
+      { upsert: true, new: true }
     );
 
-    await query('DELETE FROM active_sessions WHERE last_active_at < $1', [
-      staleCutoff,
-    ]);
+    await ActiveSession.deleteMany({ lastActiveAt: { $lt: staleCutoff } });
 
-    const { rows } = await query(
-      'SELECT COUNT(*)::int AS cnt FROM active_sessions WHERE last_active_at >= $1',
-      [activeSince]
-    );
+    const activeVisitors = await ActiveSession.countDocuments({
+      lastActiveAt: { $gte: activeSince },
+    });
 
     return res.json({
       success: true,
       sessionId: rawSessionId,
-      activeVisitors: Number(rows[0]?.cnt || 0),
+      activeVisitors,
     });
   } catch (error) {
     return next(error);
@@ -81,20 +84,16 @@ export async function submitEnquiry(req, res, next) {
   try {
     const { name, mobile, email, subject, message } = req.body;
 
-    const { rows } = await query(
-      `INSERT INTO enquiries (name, mobile, email, subject, message, status)
-       VALUES ($1, $2, $3, $4, $5, 'pending')
-       RETURNING *`,
-      [
-        name.trim(),
-        mobile.trim(),
-        email.trim().toLowerCase(),
-        subject.trim(),
-        message.trim(),
-      ]
-    );
+    const created = await Enquiry.create({
+      name: name.trim(),
+      mobile: mobile.trim(),
+      email: email.trim().toLowerCase(),
+      subject: subject.trim(),
+      message: message.trim(),
+      status: 'pending',
+    });
 
-    const enquiry = mapEnquiryRow(rows[0]);
+    const enquiry = mapEnquiryRow(created);
     return res.status(201).json({
       success: true,
       message:

@@ -112,7 +112,7 @@ export default function AdminOverviewPage() {
       <AdminPageHeader
         eyebrow={t('brand.name')}
         title={t('admin.overviewTitle')}
-        subtitle="Real-time metrics and publishing analytics directly from PostgreSQL"
+        subtitle="Real-time metrics and publishing analytics directly from MongoDB Atlas"
         icon={LayoutDashboard}
       />
 

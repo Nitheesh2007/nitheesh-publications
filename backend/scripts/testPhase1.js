@@ -1,31 +1,28 @@
 import assert from 'node:assert/strict';
 import app from '../server.js';
-import { query } from '../config/db.js';
-import { setupTestPostgres } from './testDbHelper.js';
+import { getRegisteredCollectionNames } from '../config/memoryStore.js';
+import { setupTestMongo } from './testDbHelper.js';
 
 async function runPhase1Tests() {
-  console.log('--- Phase 1 Verification (PostgreSQL) ---');
-  const db = await setupTestPostgres();
+  console.log('--- Phase 1 Verification (MongoDB Atlas / Mongoose) ---');
+  const db = await setupTestMongo();
 
-  const tablesRes = await query(
-    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
-  );
-  const tableNames = tablesRes.rows.map((r) => r.table_name);
-  const expectedTables = [
-    'users',
-    'categories',
-    'books',
-    'book_editions',
-    'reviews',
-    'likes',
-    'downloads',
-    'enquiries',
-    'active_sessions',
+  const collectionNames = getRegisteredCollectionNames();
+  const expectedModels = [
+    'User',
+    'Category',
+    'Book',
+    'Review',
+    'Like',
+    'Download',
+    'Enquiry',
+    'ActiveSession',
+    'LaunchCeremony',
   ];
-  for (const name of expectedTables) {
-    assert(tableNames.includes(name), `Missing PostgreSQL table: ${name}`);
+  for (const name of expectedModels) {
+    assert(collectionNames.includes(name), `Missing MongoDB model: ${name}`);
   }
-  console.log('✓ All 9 PostgreSQL tables verified.');
+  console.log('✓ All 9 MongoDB models verified.');
 
   const server = app.listen(0);
   const address = server.address();
@@ -37,7 +34,7 @@ async function runPhase1Tests() {
     const body = await res.json();
     assert.equal(body.success, true);
     assert.equal(body.service, 'NITHEESH PUBLICATIONS API');
-    assert.equal(body.database.engine, 'PostgreSQL');
+    assert.equal(body.database.engine, 'MongoDB Atlas');
     assert.equal(body.database.connected, true);
     console.log('✓ GET /api/health verified:', JSON.stringify(body));
 

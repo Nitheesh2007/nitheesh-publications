@@ -21,10 +21,13 @@ const launchCeremonySchema = new mongoose.Schema(
     },
     chiefGuestTitle: {
       type: String,
-      default: 'Ribbon-Cutting & First Book Release',
+      default: 'Managing Director, Arram charity Trust',
       maxlength: 160,
     },
-    chiefGuestPhotoUrl: { type: String, default: '' },
+    chiefGuestPhotoUrl: {
+      type: String,
+      default: '/uploads/ceremony/default-guest.jpeg',
+    },
     chiefGuestPhotoPublicId: { type: String, default: '' },
     launchDateTime: {
       type: Date,
@@ -46,8 +49,8 @@ const LaunchCeremony = createHybridModel('LaunchCeremony', launchCeremonySchema,
     ceremonyNote:
       'We are happy to announce that Mrs. Kirthika Shivkumar is going to launch our first book.',
     chiefGuestName: 'Mrs. Kirthika Shivkumar',
-    chiefGuestTitle: 'Ribbon-Cutting & First Book Release',
-    chiefGuestPhotoUrl: '',
+    chiefGuestTitle: 'Managing Director, Arram charity Trust',
+    chiefGuestPhotoUrl: '/uploads/ceremony/default-guest.jpeg',
     chiefGuestPhotoPublicId: '',
     launchDateTime: new Date('2026-12-25T09:00:00+05:30'),
     bookId: null,

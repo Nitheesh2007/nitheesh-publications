@@ -73,7 +73,9 @@ async function ensureInitialAdminFromEnv() {
     !email ||
     !password ||
     password.length < 8 ||
-    password.includes('replace_with_')
+    password.includes('replace_with_') ||
+    password.includes('<your-') ||
+    password.includes('<paste-')
   ) {
     return;
   }

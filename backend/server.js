@@ -89,6 +89,10 @@ app.use(
   express.static(path.join(LOCAL_UPLOADS_ROOT, 'ceremony'), {
     maxAge: '7d',
     etag: true,
+  }),
+  express.static(path.resolve(__dirname, 'assets/ceremony'), {
+    maxAge: '7d',
+    etag: true,
   })
 );
 app.use(
